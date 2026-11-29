@@ -78,12 +78,11 @@ SELECT koldstore.manage_table(
 ) AS manage_job_id;
 ```
 
-`hot_row_limit` keeps at most 1000 primary keys hot. A flush writes a Parquet
-file only when at least `max_rows_per_file` rows are past that limit, so this
-tutorial loads 2000 rows and then moves the oldest 1000. `auto_flush => false`
-keeps the worker from doing that first; the `flush_table` step below is the
-call that writes the file. The low `min_flush_rows` keeps the tutorial
-predictable; production tables usually use `1000` or higher.
+`hot_row_limit` is how many of the newest primary keys a flush leaves hot. It
+does not cap the heap by itself. With `auto_flush => false`, all 2000 rows stay
+hot until the `flush_table` step below, which moves the oldest 1000 once at
+least `max_rows_per_file` rows are past that target. The low `min_flush_rows`
+keeps the tutorial predictable; production tables usually use `1000` or higher.
 Keep `max_rows_per_file` small on low-RAM hosts — flush peak RSS scales with
 that setting, not with total rows flushed. See
 [Memory and small machines](performance.md#memory-and-small-machines).
@@ -121,8 +120,13 @@ The fence covers committed WAL only; it cannot expose the caller's uncommitted
 changes. In `REPEATABLE READ` or `SERIALIZABLE`, run it before beginning the
 transaction/snapshot that must include those commits.
 
-`flush_table` performs this catch-up automatically. To remove the logical slot
-and publication, first unmanage every managed table and then run:
+Queue-mode `flush_table` does not catch the mirror up before it decides whether
+work is due. That check uses the mirror as it stands, so call
+`wait_for_async_mirror()` first when these inserts must count; otherwise the
+call can return `not_due` while apply is still behind. Once a job is running,
+the executor applies committed WAL before it selects rows.
+
+To remove the logical slot and publication, first unmanage every managed table and then run:
 
 ```sql
 SELECT koldstore.disable_async_mirror();

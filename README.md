@@ -119,7 +119,7 @@ Original PostgreSQL table
 | `latest`, `pg18` | 18 | amd64 and arm64 |
 | `pg19` | 19 | amd64 and arm64 |
 | `pg16` | 16 | amd64 |
-| `pg17` | 17 | amd64 |
+| `pg17` | 17 | amd64; published only when that Release run sets `docker_push_pg17`. `0.1.12-preview.0` did. |
 
 ```bash
 docker pull kalamdb/pg-koldstore:latest

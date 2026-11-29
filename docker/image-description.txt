@@ -65,17 +65,23 @@ SELECT gs, 'row ' || gs FROM generate_series(1, 2000) AS gs;
 
 -- Wait until the mirror has the inserts, or flush_table can return not_due.
 SELECT koldstore.wait_for_async_mirror();
--- Returns status=queued. The job then completes with rows_flushed=1000.
--- count(*) stays 2000; table_status shows hot_rows=1000, cold_row_count=1000.
+-- Queue mode returns status=queued and does not wait. count(*) stays 2000
+-- whether or not the job has finished, so it is not proof of a flush.
 SELECT jsonb_pretty(koldstore.flush_table(table_name => 'messages'::regclass));
-SELECT count(*) FROM messages;
+SELECT status, rows_flushed
+FROM koldstore.jobs
+WHERE job_type = 'flush'
+ORDER BY created_at DESC
+LIMIT 1;
+-- After status=completed and rows_flushed=1000, table_status shows
+-- hot_rows=1000 and cold_row_count=1000.
 ```
 
 ## What’s in the image
 
 | Component | Notes |
 | --- | --- |
-| PostgreSQL | 18 by default (`latest` / `pg18`, amd64+arm64); 19 via `pg19` (amd64+arm64); 16 via `pg16` and 17 via `pg17` (both amd64) |
+| PostgreSQL | 18 by default (`latest` / `pg18`, amd64+arm64); 19 via `pg19` (amd64+arm64); 16 via `pg16` (amd64); 17 via `pg17` (amd64, published only when that Release run sets `docker_push_pg17`) |
 | `koldstore` | Preinstalled + in `shared_preload_libraries` (required for KoldMergeScan + auto-flush worker); `wal_level=logical` by default |
 | `pg_cron` | Packaged only; not preloaded. Enable yourself if you want cron-based flush |
 | Entrypoint | Compatible with official `POSTGRES_*` env vars |
@@ -88,11 +94,11 @@ SELECT count(*) FROM messages;
 | `pg18` | Floating tag for the latest PostgreSQL 18 image (amd64 + arm64) |
 | `pg19` | Floating tag for the latest PostgreSQL 19 image (amd64 + arm64) |
 | `pg16` | Floating tag for the latest PostgreSQL 16 image (**amd64 only**) |
-| `pg17` | Floating tag for the latest PostgreSQL 17 image (**amd64 only**) |
+| `pg17` | Floating tag for the latest published PostgreSQL 17 image (**amd64 only**). A Release run publishes it only when `docker_push_pg17` is true. `0.1.12-preview.0` did. |
 | `<version>-pg18` | Specific KoldStore version on PostgreSQL 18 |
 | `<version>-pg19` | Specific KoldStore version on PostgreSQL 19 |
 | `<version>-pg16` | Specific KoldStore version on PostgreSQL 16 |
-| `<version>-pg17` | Specific KoldStore version on PostgreSQL 17 |
+| `<version>-pg17` | Specific KoldStore version on PostgreSQL 17, when that Release run set `docker_push_pg17` |
 
 Example: `kalamdb/pg-koldstore:0.1.12-preview.0-pg18` (also `ghcr.io/kalamdb/pg-koldstore:0.1.12-preview.0-pg18`)
 
