@@ -184,6 +184,14 @@ pub const fn flush_table_request(
 /// the outcome atomic: insert a new pending job or attach to the live one
 /// (and upgrade `force` when requested).
 ///
+/// The conflict target is only `jobs_one_active_flush_per_scope_idx`
+/// `(table_oid, scope_key)`. Active flush rows also match
+/// `jobs_one_active_table_work_idx` `(table_oid)`. PostgreSQL will not apply
+/// this `ON CONFLICT` action to that second index, so overlapping inserts
+/// raise a unique violation on it. `pg_koldstore` closes that race with
+/// `pg_advisory_xact_lock` before executing this statement; do not run the
+/// statement from a second backend without that lock.
+///
 /// Bind parameters:
 /// - `$1` table oid (`regclass::oid`)
 /// - `$2` scope key text (NULL → `''`)

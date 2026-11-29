@@ -8,9 +8,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  PGRX_VERSION: "0.19.1"
+  PGRX_VERSION: "0.20.1"
   KOLDSTORE_UPSTREAM_REGRESS_EXECUTE: "0"
-  RUSTUP_TOOLCHAIN: "1.96.0"
+  RUSTUP_TOOLCHAIN: "1.99.1"
   CARGO_ENCODED_RUSTFLAGS: ""
 
 jobs:
@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - name: Document and optionally run upstream installcheck
         run: |
           echo "This workflow documents the optional upstream PostgreSQL regression signal."

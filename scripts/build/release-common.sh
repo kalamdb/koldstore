@@ -8,7 +8,7 @@ BUILD_RELEASE_COMMON_SOURCED=1
 
 set -euo pipefail
 
-: "${PGRX_VERSION:=0.19.1}"
+: "${PGRX_VERSION:=0.20.1}"
 : "${EXTENSION_CRATE:=pg_koldstore}"
 : "${EXTENSION_SQL_NAME:=koldstore}"
 : "${CARGO_PROFILE:=release-pg-dist}"
@@ -36,7 +36,7 @@ PY
 default_distro_for_pg() {
   case "$1" in
     15) echo "ubuntu22.04" ;;
-    16|18) echo "ubuntu24.04" ;;
+    16|18|19) echo "ubuntu24.04" ;;
     17) echo "debian12" ;;
     *)
       echo "unsupported PostgreSQL major: $1" >&2
@@ -46,7 +46,7 @@ default_distro_for_pg() {
 }
 
 # Package formats follow the target OS, not the PostgreSQL major.
-# PG18 ships both Ubuntu (.deb) and Rocky (.rpm) artifacts from CI.
+# PG18 and PG19 ship both Ubuntu (.deb) and Rocky (.rpm) artifacts from CI.
 default_formats_for_distro() {
   case "$1" in
     ubuntu22.04|ubuntu24.04|debian12) echo "deb,tar.gz" ;;

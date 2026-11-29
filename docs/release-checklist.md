@@ -10,7 +10,7 @@
 - Build the full workspace with `cargo check --workspace --all-targets --no-default-features`.
 - Run `cargo fmt --all` and `cargo clippy --workspace --all-targets --no-default-features`.
 - Run Rust unit and regression tests with `cargo nextest run --workspace --no-default-features --exclude e2e --exclude examples --exclude storage-comparison --exclude stress`.
-- Run the supported PostgreSQL 15 through 18 pgrx matrix with `scripts/run-pgrx-matrix.sh`, which runs pgrx feature clippy, extension install, and E2E checks for each version.
+- Run the supported PostgreSQL 15 through 19 pgrx matrix with `scripts/run-pgrx-matrix.sh`, which runs pgrx feature clippy, extension install, and E2E checks for each version.
 - Use `scripts/run-pgrx-matrix.sh --download-missing` when a supported PostgreSQL major is not already initialized in the local pgrx config; add `--without-icu` only for local downloaded builds on machines without ICU development packages.
 - Run MinIO-backed flush and merge tests (`flush_minio` via CI, or locally with `bash scripts/ci/start-minio.sh` then `KOLDSTORE_MINIO=1 scripts/run-pg-e2e.sh`).
 - Run memory and leak gates with `tests/memory/run_memory_checks.sh`.
@@ -39,3 +39,6 @@
   - PG18 `ubuntu24.04` (amd64/arm64) `.deb` + `.tar.gz`
   - PG18 `rocky9` (amd64/arm64) `.rpm` + `.tar.gz`
   - PG18 macOS arm64 `.tar.gz` and Windows amd64 `.zip`
+  - PG19 `ubuntu24.04` (amd64/arm64) `.deb` + `.tar.gz`
+  - PG19 `rocky9` (amd64/arm64) `.rpm` + `.tar.gz`
+  - PG19 macOS arm64 `.tar.gz` and Windows amd64 `.zip`

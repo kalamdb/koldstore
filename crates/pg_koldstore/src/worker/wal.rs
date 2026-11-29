@@ -13,7 +13,7 @@ use koldstore_wal_mirror::{
     wal_applier_worker_type, WalApplierRegistry, WalApplierSnapshot, WAL_APPLIER_REGISTRY_CAPACITY,
 };
 use pgrx::bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags};
-use pgrx::{pg_guard, pg_shmem_init, pg_sys, AssertPGRXSharedMemory, PgAtomic};
+use pgrx::{pg_shmem_init, pg_sys, AssertPGRXSharedMemory, PgAtomic};
 
 use crate::mirror::apply::{apply_bounded_locked, capture_durable_wal_fence, BoundedApplyRequest};
 use crate::mirror::lifecycle::try_lock_slot;
@@ -341,8 +341,20 @@ struct DecodingLogGuard {
 impl DecodingLogGuard {
     fn suppress_routine_log_messages() -> Self {
         unsafe {
+            #[cfg(not(feature = "pg19"))]
             let previous = pg_sys::log_min_messages;
-            pg_sys::log_min_messages = pg_sys::FATAL as std::os::raw::c_int;
+            #[cfg(not(feature = "pg19"))]
+            {
+                pg_sys::log_min_messages = pg_sys::FATAL as std::os::raw::c_int;
+            }
+            // PostgreSQL 19 stores one threshold per backend type. The binding is
+            // an incomplete array, so index it through a raw pointer.
+            #[cfg(feature = "pg19")]
+            let previous = *log_min_messages_slot();
+            #[cfg(feature = "pg19")]
+            {
+                *log_min_messages_slot() = pg_sys::FATAL as std::os::raw::c_int;
+            }
             Self { previous }
         }
     }
@@ -351,8 +363,25 @@ impl DecodingLogGuard {
 impl Drop for DecodingLogGuard {
     fn drop(&mut self) {
         unsafe {
-            pg_sys::log_min_messages = self.previous;
+            #[cfg(not(feature = "pg19"))]
+            {
+                pg_sys::log_min_messages = self.previous;
+            }
+            #[cfg(feature = "pg19")]
+            {
+                *log_min_messages_slot() = self.previous;
+            }
         }
+    }
+}
+
+/// Slot of `log_min_messages` for this process's backend type.
+#[cfg(feature = "pg19")]
+unsafe fn log_min_messages_slot() -> *mut std::os::raw::c_int {
+    unsafe {
+        std::ptr::addr_of_mut!(pg_sys::log_min_messages)
+            .cast::<std::os::raw::c_int>()
+            .add(pg_sys::MyBackendType as usize)
     }
 }
 
@@ -363,10 +392,12 @@ fn attach_signal_handlers() {
         pg_sys::pqsignal(pg_sys::SIGTERM as i32, Some(wal_applier_sigterm));
         #[cfg(feature = "pg18")]
         pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(wal_applier_sigterm));
+        #[cfg(feature = "pg19")]
+        pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(wal_applier_sigterm_pg19));
     }
 }
 
-unsafe extern "C-unwind" fn wal_applier_sigterm(signal: std::os::raw::c_int) {
+fn note_wal_applier_stopped() {
     // `die()` / `proc_exit` can skip Rust destructors. Clear the shared PID
     // before exiting so the supervisor does not treat this process as live.
     // Avoid non-signal-safe work here; PostgreSQL still delivers the child
@@ -378,7 +409,21 @@ unsafe extern "C-unwind" fn wal_applier_sigterm(signal: std::os::raw::c_int) {
             .stopped(database_oid, unsafe { pg_sys::MyProcPid });
         CURRENT_WAL_APPLIER_DATABASE_OID.store(0, Ordering::Release);
     }
+}
+
+#[cfg(not(feature = "pg19"))]
+unsafe extern "C-unwind" fn wal_applier_sigterm(signal: std::os::raw::c_int) {
+    note_wal_applier_stopped();
     unsafe { pg_sys::die(signal) }
+}
+
+#[cfg(feature = "pg19")]
+unsafe extern "C-unwind" fn wal_applier_sigterm_pg19(
+    signal: std::os::raw::c_int,
+    info: *const pg_sys::pg_signal_info,
+) {
+    note_wal_applier_stopped();
+    unsafe { pg_sys::die(signal, info) }
 }
 
 fn set_background_worker_latch(pid: i32, database_oid: u32) -> bool {

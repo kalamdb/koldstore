@@ -59,8 +59,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  PGRX_VERSION: "0.19.1"
-  RUSTUP_TOOLCHAIN: "1.96.0"
+  PGRX_VERSION: "0.20.1"
+  RUSTUP_TOOLCHAIN: "1.99.1"
   CARGO_ENCODED_RUSTFLAGS: ""
 
 jobs:
@@ -78,7 +78,7 @@ jobs:
       PGRX_PG_CONFIG: /usr/lib/postgresql/${{ inputs.pg_version }}/bin/pg_config
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
 
       - name: Install PostgreSQL ${{ inputs.pg_version }} development packages

@@ -117,28 +117,61 @@ mod live {
                 }
             }
 
-            let result_relations = (*planned).resultRelations;
             let rtable = (*planned).rtable;
-            if result_relations.is_null() || rtable.is_null() {
+            if rtable.is_null() {
                 return relation_oids;
             }
-            relation_oids.reserve((*result_relations).length as usize);
-            for index in 0..(*result_relations).length as usize {
-                let range_table_index = (*(*result_relations).elements.add(index)).int_value;
-                if range_table_index <= 0 || range_table_index > (*rtable).length {
-                    continue;
+            #[cfg(not(feature = "pg19"))]
+            {
+                let result_relations = (*planned).resultRelations;
+                if result_relations.is_null() {
+                    return relation_oids;
                 }
-                let rte = (*(*rtable).elements.add((range_table_index - 1) as usize))
-                    .ptr_value
-                    .cast::<pg_sys::RangeTblEntry>();
-                if !rte.is_null()
-                    && (*rte).rtekind == pg_sys::RTEKind::RTE_RELATION
-                    && !relation_oids.contains(&(*rte).relid)
-                {
-                    relation_oids.push((*rte).relid);
+                relation_oids.reserve((*result_relations).length as usize);
+                for index in 0..(*result_relations).length as usize {
+                    let range_table_index = (*(*result_relations).elements.add(index)).int_value;
+                    push_result_relation_oid(&mut relation_oids, rtable, range_table_index);
+                }
+            }
+            // PostgreSQL 19 stores targeted RT indexes in a bitmapset.
+            #[cfg(feature = "pg19")]
+            {
+                let result_relids = (*planned).resultRelationRelids;
+                if result_relids.is_null() {
+                    return relation_oids;
+                }
+                let mut bit = -1;
+                loop {
+                    bit = pg_sys::bms_next_member(result_relids, bit);
+                    if bit < 0 {
+                        break;
+                    }
+                    push_result_relation_oid(&mut relation_oids, rtable, bit);
                 }
             }
             relation_oids
+        }
+    }
+
+    /// Adds the relation OID for one planned result RT index when it names a table.
+    unsafe fn push_result_relation_oid(
+        relation_oids: &mut Vec<pg_sys::Oid>,
+        rtable: *mut pg_sys::List,
+        range_table_index: i32,
+    ) {
+        unsafe {
+            if range_table_index <= 0 || range_table_index > (*rtable).length {
+                return;
+            }
+            let rte = (*(*rtable).elements.add((range_table_index - 1) as usize))
+                .ptr_value
+                .cast::<pg_sys::RangeTblEntry>();
+            if !rte.is_null()
+                && (*rte).rtekind == pg_sys::RTEKind::RTE_RELATION
+                && !relation_oids.contains(&(*rte).relid)
+            {
+                relation_oids.push((*rte).relid);
+            }
         }
     }
 }

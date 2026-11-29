@@ -9,9 +9,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  PGRX_VERSION: "0.19.1"
+  PGRX_VERSION: "0.20.1"
   PG_VER: "16"
-  RUSTUP_TOOLCHAIN: "1.96.0"
+  RUSTUP_TOOLCHAIN: "1.99.1"
   CARGO_ENCODED_RUSTFLAGS: ""
   KOLDSTORE_HAMMERDB_MINUTES: "2"
   KOLDSTORE_HAMMERDB_WAREHOUSES: "2"
@@ -31,7 +31,7 @@ jobs:
       PGRX_PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
 
       - name: Install PostgreSQL 16 development packages

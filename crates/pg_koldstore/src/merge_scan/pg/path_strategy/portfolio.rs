@@ -356,11 +356,11 @@ unsafe fn path_leading_descending(path: *mut pg_sys::Path) -> bool {
         return false;
     }
     // PG18 replaced pk_strategy (btree strategy) with pk_cmptype (COMPARE_LT/GT).
-    #[cfg(feature = "pg18")]
+    #[cfg(any(feature = "pg18", feature = "pg19"))]
     {
         (*pathkey).pk_cmptype == pg_sys::CompareType::COMPARE_GT
     }
-    #[cfg(not(feature = "pg18"))]
+    #[cfg(not(any(feature = "pg18", feature = "pg19")))]
     {
         ((*pathkey).pk_strategy as u32) == pg_sys::BTGreaterStrategyNumber
     }

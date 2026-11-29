@@ -664,7 +664,7 @@ fn with_slot_lock_retry<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T
         }
         pgrx::log!("koldstore flush: slot lock busy; retrying");
         std::thread::sleep(std::time::Duration::from_millis(SLEEP_MS));
-        pgrx::check_for_interrupts!();
+        pgrx::check_for_interrupts();
     }
     Err("flush finalize could not acquire slot lock before deadline".to_string())
 }

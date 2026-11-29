@@ -104,10 +104,10 @@ pub fn row_selection_for_equality_values(
         });
     }
 
-    let Some(column_indexes) = metadata.column_index() else {
-        return Ok(PagePruneDecision::absent());
-    };
-    let Some(offset_indexes) = metadata.offset_index() else {
+    // parquet 60 stores page indexes behind `PageIndexProvider`. A missing
+    // provider, or a missing column/offset index for a row group, means that
+    // group must be read in full.
+    let Some(page_indexes) = metadata.page_index() else {
         return Ok(PagePruneDecision::absent());
     };
 
@@ -121,30 +121,15 @@ pub fn row_selection_for_equality_values(
     for &rg_index in selected_row_groups {
         let rg_rows = usize::try_from(metadata.row_group(rg_index).num_rows())
             .map_err(|error| error.to_string())?;
-        if rg_index >= column_indexes.len() || rg_index >= offset_indexes.len() {
-            // Conservative: select the whole row group.
+        let (Some(page_index), Some(offset_index)) = (
+            page_indexes.column_index(rg_index, column_idx),
+            page_indexes.offset_index(rg_index, column_idx),
+        ) else {
             if rg_rows > 0 {
                 selectors.push(RowSelector::select(rg_rows));
             }
             continue;
-        }
-        if column_idx >= column_indexes[rg_index].len()
-            || column_idx >= offset_indexes[rg_index].len()
-        {
-            if rg_rows > 0 {
-                selectors.push(RowSelector::select(rg_rows));
-            }
-            continue;
-        }
-
-        let page_index = &column_indexes[rg_index][column_idx];
-        let offset_index = &offset_indexes[rg_index][column_idx];
-        if matches!(page_index, ColumnIndexMetaData::NONE) {
-            if rg_rows > 0 {
-                selectors.push(RowSelector::select(rg_rows));
-            }
-            continue;
-        }
+        };
 
         saw_usable_index = true;
         let locations = offset_index.page_locations();
@@ -209,7 +194,6 @@ fn page_may_contain_equality_values(
         return false;
     }
     match page_index {
-        ColumnIndexMetaData::NONE => true,
         ColumnIndexMetaData::INT64(index) => {
             let (Some(min), Some(max)) = (index.min_value(page_idx), index.max_value(page_idx))
             else {

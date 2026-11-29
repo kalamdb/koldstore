@@ -96,6 +96,17 @@ state. The flush path records `rows_processed`, `rows_flushed`, batches,
 checkpoint sequence, duration, and phase as it progresses.
 
 The extension permits one active (`pending` or `running`) flush job per table.
+Two partial unique indexes enforce that: one active flush per `(table_oid, scope_key)`,
+and one active flush or migration per `table_oid`
+(`jobs_one_active_table_work_idx`). Enqueue uses `INSERT … ON CONFLICT` only on
+the per-scope index. PostgreSQL does not apply that action to the table-wide
+index, so two transactions that insert a flush job for the same table at the
+same time raise `duplicate key value violates unique constraint
+"jobs_one_active_table_work_idx"`. Before inserting, enqueue and claim take a
+transaction-scoped advisory lock (a different key from the session table-job
+lock) and hold it until commit. The waiter then sees the committed row and
+attaches with `ON CONFLICT DO UPDATE` instead of inserting a second job.
+
 In queue mode, `flush_table` enqueues (or reuses) that job and returns its UUID
 immediately; a one-shot executor claims the **table** job lock and runs the
 work. The database **apply/slot** lock is not held for the whole flush: Parquet

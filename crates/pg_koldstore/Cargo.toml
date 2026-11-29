@@ -24,6 +24,7 @@ pg15 = ["pg", "pgrx/pg15", "pgrx-tests?/pg15"]
 pg16 = ["pg", "pgrx/pg16", "pgrx-tests?/pg16"]
 pg17 = ["pg", "pgrx/pg17", "pgrx-tests?/pg17"]
 pg18 = ["pg", "pgrx/pg18", "pgrx-tests?/pg18"]
+pg19 = ["pg", "pgrx/pg19", "pgrx-tests?/pg19"]
 cshim = ["dep:pgrx", "pgrx/cshim"]
 # Enables `pgrx-tests` for in-server `#[pg_test]`. Pair with a `pgXX` feature.
 # Distinct from the `#[pg_test]` attribute macro. Also used to shim Snowflake

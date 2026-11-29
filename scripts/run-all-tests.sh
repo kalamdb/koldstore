@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-PGRX_VERSION="0.19.1"
+PGRX_VERSION="0.20.1"
 PG_VERSIONS="16"
 SKIP_FMT=0
 SKIP_LINT=0
@@ -56,7 +56,7 @@ Environment (optional overrides for heavy suites; CI-friendly defaults apply):
 
 Examples:
   scripts/run-all-tests.sh
-  scripts/run-all-tests.sh --pg-versions 15,16,17,18
+  scripts/run-all-tests.sh --pg-versions 15,16,17,18,19
   scripts/run-all-tests.sh --skip-benchmarks --skip-examples
 EOF
 }

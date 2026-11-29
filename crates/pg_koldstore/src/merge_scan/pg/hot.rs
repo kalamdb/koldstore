@@ -407,7 +407,7 @@ unsafe fn column_type_meta_at(
     Ok(ColumnTypeMeta { typlen, typbyval })
 }
 
-#[cfg(feature = "pg18")]
+#[cfg(any(feature = "pg18", feature = "pg19"))]
 unsafe fn column_type_meta_at(
     tupdesc: pg_sys::TupleDesc,
     natts: usize,

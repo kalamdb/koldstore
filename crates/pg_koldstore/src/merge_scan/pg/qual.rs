@@ -557,7 +557,14 @@ unsafe fn operator_is_pg_catalog(operator: pg_sys::Oid) -> bool {
     if tuple.is_null() {
         return false;
     }
-    let form = pg_sys::GETSTRUCT(tuple).cast::<pg_sys::FormData_pg_operator>();
+    // `GETSTRUCT`: `(char *) tuple->t_data + tuple->t_data->t_hoff`.
+    // Inlined because pgrx 0.20 exports it as a macro on PostgreSQL 15 and a
+    // function on later majors.
+    let header = (*tuple).t_data;
+    let form = header
+        .cast::<u8>()
+        .add((*header).t_hoff as usize)
+        .cast::<pg_sys::FormData_pg_operator>();
     let is_pg_catalog = (*form).oprnamespace == pg_sys::PG_CATALOG_NAMESPACE.into();
     pg_sys::ReleaseSysCache(tuple);
     is_pg_catalog

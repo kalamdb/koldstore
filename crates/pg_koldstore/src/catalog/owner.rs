@@ -105,7 +105,14 @@ fn extension_owner() -> Result<pg_sys::Oid, String> {
             ));
         }
 
-        let extension = pg_sys::GETSTRUCT(tuple).cast::<pg_sys::FormData_pg_extension>();
+        // `GETSTRUCT`: `(char *) tuple->t_data + tuple->t_data->t_hoff`.
+        // Inlined because pgrx 0.20 exports it as a macro on PostgreSQL 15 and a
+        // function on later majors.
+        let header = (*tuple).t_data;
+        let extension = header
+            .cast::<u8>()
+            .add((*header).t_hoff as usize)
+            .cast::<pg_sys::FormData_pg_extension>();
         let owner = (*extension).extowner;
         pg_sys::ReleaseSysCache(tuple);
         owner
@@ -128,7 +135,7 @@ const fn extension_oid_cache_id() -> i32 {
     }
 }
 
-#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg18"))]
+#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg18", feature = "pg19"))]
 const fn extension_oid_cache_id() -> i32 {
     // Windows bindgen may already type this as i32; keep the cast for Linux/macOS.
     #[allow(clippy::unnecessary_cast)]

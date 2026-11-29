@@ -17,7 +17,7 @@ SKIP_BUILD=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/build/linux.sh --pg <15|16|17|18> --arch <amd64|arm64> [options]
+Usage: scripts/build/linux.sh --pg <15|16|17|18|19> --arch <amd64|arm64> [options]
 
 Build pg_koldstore release artifacts for Linux.
 

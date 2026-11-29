@@ -1634,7 +1634,8 @@ unsafe fn resolve_rte_oid(
     if root.is_null() || scanrelid == 0 || (*root).parse.is_null() {
         return None;
     }
-    let rte = pg_sys::rt_fetch(scanrelid, (*(*root).parse).rtable);
+    let rte = pg_sys::list_nth((*(*root).parse).rtable, (scanrelid as i32) - 1)
+        .cast::<pg_sys::RangeTblEntry>();
     if rte.is_null() {
         None
     } else {
@@ -1661,7 +1662,8 @@ unsafe fn resolve_table_oid(node: *mut pg_sys::CustomScanState) -> Result<pg_sys
     if estate.is_null() {
         return Err("executor state is missing".to_string());
     }
-    let rte = pg_sys::rt_fetch(scanrelid, (*estate).es_range_table);
+    let rte = pg_sys::list_nth((*estate).es_range_table, (scanrelid as i32) - 1)
+        .cast::<pg_sys::RangeTblEntry>();
     if rte.is_null() {
         return Err("range table entry is missing".to_string());
     }

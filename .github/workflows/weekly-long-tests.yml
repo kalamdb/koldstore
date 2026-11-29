@@ -36,6 +36,10 @@ on:
         description: PostgreSQL 18
         type: boolean
         default: false
+      pg19:
+        description: PostgreSQL 19
+        type: boolean
+        default: false
       full_crash_matrix:
         description: Run KOLDSTORE_CRASH_FULL_MATRIX=1
         type: boolean
@@ -51,8 +55,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  PGRX_VERSION: "0.19.1"
-  RUSTUP_TOOLCHAIN: "1.96.0"
+  PGRX_VERSION: "0.20.1"
+  RUSTUP_TOOLCHAIN: "1.99.1"
   CARGO_ENCODED_RUSTFLAGS: ""
 
 jobs:
@@ -77,9 +81,10 @@ jobs:
           [[ "${{ inputs.pg16 }}" == "true" ]] && versions+=(16)
           [[ "${{ inputs.pg17 }}" == "true" ]] && versions+=(17)
           [[ "${{ inputs.pg18 }}" == "true" ]] && versions+=(18)
+          [[ "${{ inputs.pg19 }}" == "true" ]] && versions+=(19)
 
           if [[ ${#versions[@]} -eq 0 ]]; then
-            echo "error: select at least one PostgreSQL version (15–18)" >&2
+            echo "error: select at least one PostgreSQL version (15–19)" >&2
             exit 1
           fi
 
@@ -121,7 +126,7 @@ jobs:
       KOLDSTORE_MINIO_BUCKET: koldstore-test
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
         with:
           # Separate caches per PG major (different feature builds).

@@ -345,7 +345,7 @@ pub(super) fn wait_until_slot_inactive(slot: &str) -> Result<(), String> {
                 }
                 std::thread::sleep(SLOT_INACTIVE_POLL);
                 // Allow CANCEL / postmaster death between polls.
-                pgrx::check_for_interrupts!();
+                pgrx::check_for_interrupts();
             }
         }
     }
@@ -458,7 +458,7 @@ pub(crate) fn stop_async_mirror_applier(database_oid: u32, slot: &str) -> Result
             }
         }
         std::thread::sleep(SLOT_INACTIVE_POLL);
-        pgrx::check_for_interrupts!();
+        pgrx::check_for_interrupts();
     }
 }
 

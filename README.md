@@ -30,13 +30,13 @@ KoldStore includes a working experimental PostgreSQL extension, reproducible ben
     />
   </a>
   <img
-    src="https://img.shields.io/badge/PostgreSQL-15%E2%80%9318-336791"
-    alt="PostgreSQL 15–18"
+    src="https://img.shields.io/badge/PostgreSQL-15%E2%80%9319-336791"
+    alt="PostgreSQL 15–19"
   />
   <a href="https://www.rust-lang.org/">
     <img
-      src="https://img.shields.io/badge/Rust-1.96%2B-orange.svg"
-      alt="Rust 1.96+"
+      src="https://img.shields.io/badge/Rust-1.99.1%2B-orange.svg"
+      alt="Rust 1.99.1+"
     />
   </a>
   <a href="https://www.apache.org/licenses/LICENSE-2.0">
@@ -120,7 +120,7 @@ KoldStore is organized around concrete research questions rather than only a fea
 | Segment and row-group pruning | 🧪 Working baseline |
 | Latest-state `changes_since` cursor | 🧪 Working baseline |
 | Durable migration and flush jobs | ✅ Working baseline |
-| PostgreSQL 15–18 build and experimental runtime matrix | 🧪 Tested |
+| PostgreSQL 15–19 build and experimental runtime matrix | 🧪 Tested |
 | Standard DML against cold-only rows | ❌ Not supported yet |
 | Global hot+cold `UNIQUE` and foreign keys | ❌ Not supported |
 | Compaction | 🚧 In development |
@@ -421,7 +421,7 @@ keep PostgreSQL as the application interface
 
 ## Requirements
 
-- PostgreSQL 15, 16, 17, or 18
+- PostgreSQL 15, 16, 17, 18, or 19
 - `shared_preload_libraries = 'koldstore'`
 - `wal_level = logical`
 - A primary key on every managed table

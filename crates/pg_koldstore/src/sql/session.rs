@@ -34,7 +34,10 @@ pub fn koldstore_user_id() -> Option<String> {
 /// that feature is used for in-server tests and accidentally installing a
 /// `pg_test` build must not collapse every backend onto worker id 0 (duplicate
 /// snowflake ids under concurrency).
-#[cfg(all(feature = "pg", any(feature = "pg17", feature = "pg18")))]
+#[cfg(all(
+    feature = "pg",
+    any(feature = "pg17", feature = "pg18", feature = "pg19")
+))]
 pub(crate) fn snowflake_worker_id() -> u16 {
     let proc_number = unsafe { pgrx::pg_sys::MyProcNumber };
     normalize_postgres_worker_id(proc_number)
