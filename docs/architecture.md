@@ -99,3 +99,53 @@ artifacts together with PostgreSQL base backups and validate manifest identity
 before PITR cutover. For async capture, retained WAL is health telemetry that
 must alert operators without disabling the applier; PostgreSQL disk and logical
 slot-retention controls remain independent hard safeguards.
+
+## Read semantics
+
+Moved here from the project README.
+
+For a managed table, KoldStore tries to avoid cold work when PostgreSQL or catalog bounds prove that cold rows cannot affect the result.
+
+```text
+Native PostgreSQL candidate
+          ↓
+Can cold data affect the answer?
+          ├── No  → return without opening Parquet
+          └── Yes → inspect only candidate cold segments
+```
+
+The intended long-term execution model is progressive:
+
+```text
+PostgreSQL requests the next row
+          ↓
+Compare the hot candidate with cold metadata bounds
+          ↓
+Open only cold segments that can still affect the result
+          ↓
+Stop reading when PostgreSQL stops requesting rows
+```
+
+Progressive ordered reads, bounded Arrow streaming, late payload materialization, and lower cold-read CPU usage remain active research areas.
+
+## How KoldStore differs
+
+KoldStore is not intended to be:
+
+- A replacement for PostgreSQL
+- A data warehouse
+- A general analytics engine
+- A generic Parquet import/export function
+- A time-series-only database
+- A proprietary archive format
+
+Its focus is the lifecycle of ordinary PostgreSQL application-history tables:
+
+```text
+keep PostgreSQL as the application interface
++ keep the active working set hot
++ move historical rows to open Parquet
++ preserve supported original-table reads
+```
+
+Write and consistency boundaries are in [limitations](limitations.md#write-and-consistency-semantics).

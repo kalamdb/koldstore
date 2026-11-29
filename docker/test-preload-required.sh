@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMAGE="${1:-${KOLDSTORE_PRELOAD_NEG_IMAGE:-jamals86/pg-koldstore:latest}}"
+IMAGE="${1:-${KOLDSTORE_PRELOAD_NEG_IMAGE:-kalamdb/pg-koldstore:latest}}"
 CONTAINER_NAME="${KOLDSTORE_PRELOAD_NEG_NAME:-pg-koldstore-preload-neg}"
 PASSWORD="${KOLDSTORE_PRELOAD_NEG_PASSWORD:-postgres}"
 DATABASE="${KOLDSTORE_PRELOAD_NEG_DB:-koldstoredb}"

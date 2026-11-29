@@ -172,3 +172,51 @@ Time-based `max_flush_interval` and predicate move policies remain deferred. See
 - Explicit cold-row DML APIs (`hydrate_pk`, `update_row`, `delete_row`).
 - Broader schema evolution and primary-key change support.
 - Production hardening, observability, and performance tuning.
+
+## Research questions
+
+Moved here from the project README. These are the questions the project is organized around, with the evidence stated there.
+
+| Research question | Current evidence |
+|---|---|
+| **Can columnar cold storage materially reduce PostgreSQL footprint?** | Strong reductions demonstrated in controlled benchmarks |
+| **Can applications keep the PostgreSQL table and SQL interface?** | Working experimental `KoldMergeScan` implementation |
+| **Can hot-only queries stay close to native PostgreSQL?** | Promising results for selected paths; progressive and mixed scans remain active work |
+| **Can current row state be resolved across mutable hot data and immutable cold history?** | Baseline implemented with committed WAL, latest-state mirror metadata, versions, and tombstones |
+| **Can tenant-aware cold storage simplify scaling and operations?** | Architecture defined; scoped object layout and routing remain incomplete |
+| **Can backup and recovery remain coherent across PostgreSQL and object storage?** | Design work exists; coordinated tooling remains incomplete |
+| **Can immutable cold generations support lightweight branches?** | Research concept; branch metadata and isolation are not implemented |
+
+## Research roadmap
+
+Near-term implementation research, as listed on the README before this page took it:
+
+1. Preserve native PostgreSQL performance for hot-dominant queries.
+2. Finish progressive, bounded Arrow and Parquet reads.
+3. Improve cold point lookups with statistics, Bloom filters, and page indexes.
+4. Add compaction for obsolete versions, tombstones, and small files.
+5. Complete direct cold-row DML semantics.
+6. Deliver coordinated backup, restore, export, and recovery tooling.
+7. Expand schema-evolution support.
+8. Add tenant-scoped object paths and lifecycle operations.
+
+Longer-term research:
+
+- Lightweight branches over shared immutable cold history
+- Per-tenant export, restore, deletion, and migration
+- Easier rebalancing of active tenant working sets
+- Cold vector side indexes
+- Alternative cold formats
+- Cross-engine access to published cold data
+
+The priority list at the top of this page is the implementation order. The two lists above are the broader research backlog.
+
+## Research principles
+
+1. **PostgreSQL remains the application interface.**
+2. **The active working set belongs in PostgreSQL.**
+3. **Historical storage should use open formats.**
+4. **Correctness is more important than transparent-looking magic.**
+5. **Cold data should not be opened merely because it exists.**
+6. **Benchmarks must publish tradeoffs, not only wins.**
+7. **Negative results are valuable research output.**

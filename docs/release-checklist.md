@@ -23,10 +23,11 @@
 - To publish the try-it Docker image, run the Release workflow with `docker_push=true`
   (requires `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets). The Hub token needs
   `read`/`write`/`delete` scope so the job can update the repository overview.
-  The job reuses the PG16 `ubuntu24.04` amd64 tarball, installs `pg_cron`, smoke-tests
-  `CREATE EXTENSION` / `pg_extension`, then pushes both
-  `jamals86/pg-koldstore` (Docker Hub) and `ghcr.io/kalamdb/pg-koldstore`
-  (GitHub Packages / GHCR) with `:VERSION-pg16` and `:latest`. After promote it
+  The job pushes `kalamdb/pg-koldstore` (Docker Hub) and
+  `ghcr.io/kalamdb/pg-koldstore` (GitHub Packages / GHCR). Floating tags:
+  `latest` and `pg18` (PostgreSQL 18, amd64+arm64), `pg19` (amd64+arm64),
+  `pg16` and `pg17` (amd64). PG17 is built only when `docker_push_pg17=true`.
+  After promote it
   PATCHes Docker Hub short description + full overview from
   `docker/image-description.txt` (not the project README). After the first
   GHCR publish, set the package visibility to Public under

@@ -31,7 +31,7 @@ on:
         description: "Docker Hub repo (owner/name) for the try-it PostgreSQL image"
         type: string
         required: false
-        default: "jamals86/pg-koldstore"
+        default: "kalamdb/pg-koldstore"
       ghcr_image:
         description: "GHCR image (ghcr.io/owner/name) for the try-it PostgreSQL image"
         type: string
@@ -689,7 +689,7 @@ jobs:
           SHORT_SHA="${GITHUB_SHA:0:7}"
           ARCH="${{ matrix.arch }}"
           PG_MAJOR="${DOCKER_PG_MAJOR}"
-          DOCKER_REPO="${DOCKER_REPO_INPUT:-jamals86/pg-koldstore}"
+          DOCKER_REPO="${DOCKER_REPO_INPUT:-kalamdb/pg-koldstore}"
           GHCR_IMAGE="${GHCR_IMAGE_INPUT:-ghcr.io/kalamdb/pg-koldstore}"
           if [[ ! "${DOCKER_REPO}" =~ ^[A-Za-z0-9]+([._-][A-Za-z0-9]+)*\/[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$ ]]; then
             echo "::error::Invalid docker_repo '${DOCKER_REPO}'. Expected owner/name." >&2
@@ -851,7 +851,7 @@ jobs:
           VERSION="${{ needs.read_version.outputs.version }}"
           SHORT_SHA="${GITHUB_SHA:0:7}"
           PG_MAJOR="${DOCKER_PG_MAJOR}"
-          DOCKER_REPO="${DOCKER_REPO_INPUT:-jamals86/pg-koldstore}"
+          DOCKER_REPO="${DOCKER_REPO_INPUT:-kalamdb/pg-koldstore}"
           GHCR_IMAGE="${GHCR_IMAGE_INPUT:-ghcr.io/kalamdb/pg-koldstore}"
           CANDIDATE_TAG="${VERSION}-pg${PG_MAJOR}-ci-${SHORT_SHA}"
           DESCRIPTION="PostgreSQL ${PG_MAJOR} with koldstore preinstalled for trying KoldStore quickly."

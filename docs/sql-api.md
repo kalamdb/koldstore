@@ -309,8 +309,10 @@ on normal DML. See [Limitations](limitations.md#unique-and-foreign-key-constrain
 `wal_level=logical`; KoldStore manages the empty `koldstore_async_mirror`
 publication and one deterministic logical slot per database. Applications must
 tolerate the normal short lag or call `koldstore.wait_for_async_mirror()` at a
-required consistency boundary. `flush_table` invokes the same catch-up path
-automatically.
+required consistency boundary. Queue-mode `flush_table` does not call that
+fence before its due check. Call `wait_for_async_mirror()` first when the new
+commits must be visible; otherwise the call can return `not_due`. The executor
+applies committed WAL after a job is running.
 
 Authoritative mirror `seq` values are allocated only by the serialized WAL
 applier and are the exclusive `changes_since` cursor (`seq > last_seq`). See

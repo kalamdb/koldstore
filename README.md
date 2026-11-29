@@ -1,10 +1,98 @@
 # KoldStore
 
-> **An open research project exploring a tiered-storage overlay for PostgreSQL application tables.**
+Keep the hot working set in PostgreSQL. Move historical rows to compressed Parquet. Keep querying the original table.
 
-Keep active rows in PostgreSQL. Move historical rows to compressed Parquet on filesystem or object storage. Continue querying supported hot and cold data through the original table.
+<p align="center">
+  <a href="https://github.com/kalamdb/koldstore/actions/workflows/ci.yml">
+    <img
+      src="https://github.com/kalamdb/koldstore/actions/workflows/ci.yml/badge.svg"
+      alt="CI"
+    />
+  </a>
+  <a href="https://github.com/kalamdb/koldstore/releases">
+    <img
+      src="https://img.shields.io/github/v/release/kalamdb/koldstore?include_prereleases&amp;label=release"
+      alt="Latest release, including prereleases"
+    />
+  </a>
+  <img
+    src="https://img.shields.io/badge/PostgreSQL-15%E2%80%9319-336791"
+    alt="PostgreSQL 15–19"
+  />
+  <a href="https://hub.docker.com/r/kalamdb/pg-koldstore">
+    <img
+      src="https://img.shields.io/badge/Docker%20Hub-kalamdb%2Fpg--koldstore-2496ED?logo=docker&amp;logoColor=white"
+      alt="Docker Hub kalamdb/pg-koldstore"
+    />
+  </a>
+  <a href="LICENSE">
+    <img
+      src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"
+      alt="Apache License 2.0"
+    />
+  </a>
+</p>
 
-KoldStore includes a working experimental PostgreSQL extension, reproducible benchmarks, architecture decisions, and active research into query execution, storage lifecycle, recovery, tenant-aware operation, and versioned data branches.
+<p align="center">⭐ Star the repository to follow experiments, benchmarks, architectural decisions, and progress toward a production-ready implementation.</p>
+
+> [!WARNING]
+> **KoldStore is an open research project with a working experimental implementation. It is not production-ready.**
+>
+> The current implementation can manage existing tables, capture committed changes, flush historical rows to Parquet, and query supported hot and cold data through the original table.
+>
+> Direct cold-row DML, compaction, coordinated backup and recovery, broader schema evolution, and several execution optimizations remain under active research.
+
+PostgreSQL tables that keep years of history — messages, audit logs, AI traces, completed workflows, telemetry — stay large forever. The recent working set is small. The older rows still have to be queryable, but they do not have to stay in the heap, the indexes, or every `VACUUM`.
+
+That move has a cost. On a short HammerDB TPROC-C run (PostgreSQL 18, release build, 2 warehouses, 2 virtual users, 2 minutes, only `HISTORY` managed, commit `166efdc`) mean NOPM was about 21% lower than plain PostgreSQL on the same VM and the same seed. A draft single-sample 10 million-row comparison (2026-08-07, git `b220d79339ac`, not a 6-rep publication; treat query rates as noisy) went from 5.85 GiB to 670.82 MiB, and `VACUUM (FULL, ANALYZE)` from 142 s to 3.86 s. Method and the full table: [RESULTS.md](docs/benchmarks/RESULTS.md).
+
+- The hot working set stays in PostgreSQL.
+- Historical rows move to compressed Parquet.
+- Supported reads still use the original table.
+- Manage only the tables that grow forever.
+- Local filesystem storage works today. S3/MinIO, GCS, and Azure Blob are still being hardened.
+
+[Try it](#try-it) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md) · [License](LICENSE) · [Good first issues](https://github.com/kalamdb/koldstore/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+
+## Contents
+
+- [A long-run storage win](#a-long-run-storage-win)
+- [Try it](#try-it)
+- [What works today](#what-works-today)
+- [How it works](#how-it-works)
+- [Not a good fit yet](#not-a-good-fit-yet)
+- [Requirements](#requirements)
+- [Longer notes](#longer-notes)
+- [License](#license)
+
+## A long-run storage win
+
+The useful result is a smaller hot heap as history accumulates, not a higher transaction rate on a fresh table.
+
+Draft single-sample storage comparison, 2026-08-07, git `b220d79339ac`. PostgreSQL 16, 10 million rows, a 100,000-row hot limit, about 9.9 million rows flushed, zstd Parquet. One sample per side. This is not a 6-rep publication; treat the query rates as noisy. Full results: [RESULTS.md](docs/benchmarks/RESULTS.md). Method: [benchmarks/README.md](docs/benchmarks/README.md).
+
+| Metric | PostgreSQL only | PostgreSQL + KoldStore |
+|---|---:|---:|
+| Total hot + cold footprint | 5.85 GiB | 670.82 MiB |
+| PostgreSQL-resident footprint | 5.85 GiB | 72.23 MiB |
+| Index footprint | 414.86 MiB | 11.45 MiB |
+| `VACUUM (FULL, ANALYZE)` | 142.22 s | 3.86 s |
+| Foreground insert throughput | 100,214 rows/s | 96,867 rows/s |
+| Foreground update throughput | 86,487 rows/s | 57,131 rows/s |
+| Hot point-query p99 | 339 µs | 486 µs |
+| Cold point-query p99 | 283 µs | 3.02 ms |
+
+HammerDB TPROC-C on commit `166efdc`: PostgreSQL 18, release build, 2 warehouses, 2 virtual users, 2 minutes, only `HISTORY` managed. Mean NOPM was about 21% lower than plain PostgreSQL on the same VM and the same seed. That short run is the offload cost.
+
+A smaller CI storage bench on the same commit (10,000 rows, 8,000 flushed) moved the same way: hot heap plus the `__cl` mirror 1.27 MiB versus 5.59 MiB plain; total hot and cold storage 2.15 MiB versus 6.42 MiB; `VACUUM` 43.7 ms versus 303.8 ms.
+
+Cold point lookups and mixed reads are slower than native B-tree access, and updates cost more. Flush peak RSS scales with `max_rows_per_file`, not with the number of rows flushed. See [Memory and small machines](docs/performance.md#memory-and-small-machines).
+
+```text
+Original PostgreSQL table
+├── Hot working set → PostgreSQL heap and native indexes
+└── Historical rows → Parquet on filesystem or object storage
+```
 
 <p align="center">
   <img
@@ -16,107 +104,137 @@ KoldStore includes a working experimental PostgreSQL extension, reproducible ben
 
 <p align="center">
   <img
-    src="https://img.shields.io/badge/project-open%20research-6f42c1"
-    alt="Project: Open Research"
-  />
-  <img
-    src="https://img.shields.io/badge/release-developer%20preview-orange"
-    alt="Release: Developer Preview"
-  />
-  <a href="https://github.com/kalamdb/koldstore/actions/workflows/ci-tests.yml">
-    <img
-      src="https://github.com/kalamdb/koldstore/actions/workflows/ci-tests.yml/badge.svg"
-      alt="CI Tests"
-    />
-  </a>
-  <img
-    src="https://img.shields.io/badge/PostgreSQL-15%E2%80%9319-336791"
-    alt="PostgreSQL 15–19"
-  />
-  <a href="https://www.rust-lang.org/">
-    <img
-      src="https://img.shields.io/badge/Rust-1.99.1%2B-orange.svg"
-      alt="Rust 1.99.1+"
-    />
-  </a>
-  <a href="https://www.apache.org/licenses/LICENSE-2.0">
-    <img
-      src="https://img.shields.io/badge/license-Apache%202.0-blue.svg"
-      alt="Apache License 2.0"
-    />
-  </a>
-</p>
-
-> [!WARNING]
-> **KoldStore is an open research project with a working experimental implementation. It is not production-ready.**
->
-> The current implementation can manage existing tables, capture committed changes, flush historical rows to Parquet, and query supported hot and cold data through the original table.
->
-> Direct cold-row DML, compaction, coordinated backup and recovery, broader schema evolution, and several execution optimizations remain under active research.
-
-## A long-run storage win
-
-KoldStore is not a way to beat PostgreSQL on raw throughput. On a fresh table it can be somewhat slower, because mirroring committed WAL and flushing historical rows to Parquet has a cost.
-
-The win is long-run. As a table ages and rows accumulate, the hot heap stays small, indexes stay tight, and `VACUUM` (including `VACUUM FULL`) has far less to process. Index maintenance and ordinary operations stay cheap instead of growing with the retained history.
-
-Manage only the tables that grow forever. In a TPC-C-style workload, the append-heavy `HISTORY` table is offloaded to Parquet while customer, orders, and stock keep working as usual inside PostgreSQL.
-
-Measured on `166efdc`:
-
-- CI storage bench (10,000 rows, 8,000 flushed): hot heap plus `__cl` mirror 1.27 MiB versus 5.59 MiB plain; total hot and cold storage 2.15 MiB versus 6.42 MiB; `VACUUM` 43.7 ms versus 303.8 ms.
-- HammerDB TPROC-C, PostgreSQL 18, release build, 2 warehouses, 2 virtual users, 2 minutes, only `HISTORY` managed: mean NOPM about 21% lower than plain PostgreSQL on the same VM and the same seed. That short run is the offload cost, not the storage win.
-
-## Why KoldStore?
-
-PostgreSQL application tables often grow because history is retained for years:
-
-- Messages and conversations
-- Audit and compliance records
-- Notifications and activity feeds
-- Application events
-- Completed workflow history
-- AI prompts, outputs, traces, and tool calls
-- Tenant or user history
-- Selected IoT and telemetry workloads
-
-In many systems, only a small recent working set requires native PostgreSQL latency. Historical rows still matter, but keeping them in the PostgreSQL heap also keeps their indexes, maintenance cost, replicas, and backup footprint hot.
-
-KoldStore researches a different storage lifecycle:
-
-```text
-Original PostgreSQL table
-├── Hot working set → PostgreSQL heap and native indexes
-└── Historical rows → Parquet on filesystem or object storage
-```
-
-Applications continue using the original table for supported reads.
-
-**PostgreSQL stays the interface. Parquet becomes the history.**
-
-<p align="center">
-  <img
     src="docs/assets/koldstore-demo.gif"
     alt="KoldStore moves historical PostgreSQL rows to Parquet while queries continue using the original table"
     width="900"
   />
 </p>
 
-## Research questions and current evidence
+## Try it
 
-KoldStore is organized around concrete research questions rather than only a feature checklist.
+`latest` is PostgreSQL 18. The same tags exist on Docker Hub and on `ghcr.io/kalamdb/pg-koldstore`.
 
-| Research question | Current evidence |
-|---|---|
-| **Can columnar cold storage materially reduce PostgreSQL footprint?** | Strong reductions demonstrated in controlled benchmarks |
-| **Can applications keep the PostgreSQL table and SQL interface?** | Working experimental `KoldMergeScan` implementation |
-| **Can hot-only queries stay close to native PostgreSQL?** | Promising results for selected paths; progressive and mixed scans remain active work |
-| **Can current row state be resolved across mutable hot data and immutable cold history?** | Baseline implemented with committed WAL, latest-state mirror metadata, versions, and tombstones |
-| **Can tenant-aware cold storage simplify scaling and operations?** | Architecture defined; scoped object layout and routing remain incomplete |
-| **Can backup and recovery remain coherent across PostgreSQL and object storage?** | Design work exists; coordinated tooling remains incomplete |
-| **Can immutable cold generations support lightweight branches?** | Research concept; branch metadata and isolation are not implemented |
+| Tag | PostgreSQL | Architectures |
+|---|---|---|
+| `latest`, `pg18` | 18 | amd64 and arm64 |
+| `pg19` | 19 | amd64 and arm64 |
+| `pg16` | 16 | amd64 |
+| `pg17` | 17 | amd64; published only when that Release run sets `docker_push_pg17`. `0.1.12-preview.0` did. |
 
-## What works today?
+```bash
+docker pull kalamdb/pg-koldstore:latest
+
+docker run --rm \
+  --name koldstore \
+  -e POSTGRES_PASSWORD=postgres \
+  -p 5432:5432 \
+  kalamdb/pg-koldstore:latest
+```
+
+```bash
+psql postgres://postgres:postgres@127.0.0.1:5432/koldstoredb
+```
+
+The image already includes `koldstore` in `shared_preload_libraries`, sets `wal_level=logical`, and creates the extension in `koldstoredb` on first init. Register an empty directory, then manage an ordinary heap table. The reloptions are prefixed: `koldstore_hot_row_limit`, `koldstore_min_flush_rows`, and `koldstore_max_rows_per_file`.
+
+```sql
+SELECT koldstore.register_storage(
+  name         => 'local-dev',
+  storage_type => 'filesystem',
+  base_path    => '/tmp/koldstore-demo',
+  credentials  => '{}'::jsonb,
+  config       => '{}'::jsonb
+);
+
+CREATE TABLE messages (
+  id         bigint PRIMARY KEY,
+  body       text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE messages SET (
+  koldstore_enabled           = true,
+  koldstore_storage           = 'local-dev',
+  koldstore_hot_row_limit     = 1000,
+  koldstore_min_flush_rows    = 1,
+  koldstore_max_rows_per_file = 1000
+);
+
+-- Default auto-flush would also move these rows. Turn it off so the
+-- flush_table call below is the one that writes Parquet.
+SELECT koldstore.set_table_auto_flush('messages'::regclass, false);
+
+INSERT INTO messages (id, body)
+SELECT gs, 'row ' || gs FROM generate_series(1, 2000) AS gs;
+
+-- The mirror must see the inserts before flush_table decides the work is due.
+SELECT koldstore.wait_for_async_mirror();
+SELECT jsonb_pretty(koldstore.flush_table(table_name => 'messages'::regclass));
+```
+
+A Parquet file is written when at least `max_rows_per_file` rows (1000 here) are past the hot limit. Two thousand inserts leave 1000 eligible rows. Queue mode returns as soon as the job is durable. Checked on PostgreSQL 18. The job id changes every run:
+
+```text
+{
+    "ok": true,
+    "error": null,
+    "force": false,
+    "job_id": "0f6a0c96-b78b-412a-b953-0a06d2f9b6a9",
+    "reason": "job durably enqueued; supervisor dispatches a one-shot executor after commit",
+    "status": "queued",
+    "execution": "queue",
+    "rows_flushed": null,
+    "estimated_rows": 1000
+}
+```
+
+The executor then finishes the job. On that run it completed with 1000 rows flushed:
+
+```sql
+SELECT status, rows_flushed
+FROM koldstore.jobs
+WHERE job_type = 'flush'
+ORDER BY created_at DESC
+LIMIT 1;
+```
+
+```text
+  status   | rows_flushed
+-----------+--------------
+ completed |         1000
+```
+
+`count(*)` is unchanged, because the original table still returns the cold rows:
+
+```sql
+SELECT count(*) FROM messages;
+```
+
+```text
+ count
+-------
+  2000
+```
+
+`table_status` shows the split. The 1000 oldest keys are cold; the newest 1000 stay hot:
+
+```sql
+SELECT
+  (koldstore.table_status('messages'::regclass)::jsonb->>'hot_rows')::int AS hot_rows,
+  (koldstore.table_status('messages'::regclass)::jsonb->>'cold_row_count')::int AS cold_row_count;
+```
+
+```text
+ hot_rows | cold_row_count
+----------+----------------
+     1000 |           1000
+```
+
+`koldstore.manage_table(...)` registers the same kind of table. `ALTER TABLE ... SET` is the shorter path above. The [quickstart](docs/quickstart.md) uses `manage_table` and walks through preload, the mirror, and `EXPLAIN`. Names and defaults: [SQL API](docs/sql-api.md).
+
+Without Docker, install a build for your PostgreSQL major from the [release assets](https://github.com/kalamdb/koldstore/releases). Set `shared_preload_libraries = 'koldstore'` and `wal_level = logical`, restart, then `CREATE EXTENSION koldstore`. The SQL above is the same after that.
+
+## What works today
 
 | Capability | Status |
 |---|---|
@@ -141,103 +259,6 @@ KoldStore is organized around concrete research questions rather than only a fea
 | Broad schema evolution | 🚧 In development |
 | Tenant-scoped object paths | 🚧 Planned |
 | Versioned data branches | 🔬 Research |
-
-## Try it
-
-The preview Docker image includes PostgreSQL **18** with KoldStore preloaded and logical WAL enabled (`latest`, amd64 + arm64). PostgreSQL 16 stays available as `:pg16` / `:<version>-pg16` (**amd64 only**). PostgreSQL 17 images (`:pg17`) are published only when enabled on the Release workflow.
-
-```bash
-docker pull jamals86/pg-koldstore:latest
-
-docker run --rm \
-  --name koldstore \
-  -e POSTGRES_PASSWORD=postgres \
-  -p 5432:5432 \
-  jamals86/pg-koldstore:latest
-```
-
-PostgreSQL 16:
-
-```bash
-docker pull jamals86/pg-koldstore:pg16
-docker run --rm -e POSTGRES_PASSWORD=postgres -p 5432:5432 jamals86/pg-koldstore:pg16
-```
-
-Connect:
-
-```bash
-psql postgres://postgres:postgres@127.0.0.1:5432/koldstoredb
-```
-
-Create the extension and register local cold storage:
-
-```sql
-CREATE EXTENSION IF NOT EXISTS koldstore;
-
-SELECT koldstore.register_storage(
-  name         => 'local-dev',
-  storage_type => 'filesystem',
-  base_path    => '/tmp/koldstore-demo',
-  credentials  => '{}'::jsonb,
-  config       => '{}'::jsonb
-);
-```
-
-Create an ordinary PostgreSQL heap table:
-
-```sql
-CREATE TABLE messages (
-  id         bigint PRIMARY KEY,
-  body       text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-```
-
-Enable tiered storage:
-
-```sql
-ALTER TABLE messages SET (
-  koldstore_enabled           = true,
-  koldstore_storage           = 'local-dev',
-  koldstore_hot_row_limit     = 1000,
-  koldstore_min_flush_rows    = 1000,
-  koldstore_max_rows_per_file = 10000
-);
-```
-
-Applications still query the original table:
-
-```sql
-SELECT *
-FROM messages
-WHERE id = 42;
-```
-
-Flush eligible history:
-
-```sql
-SELECT jsonb_pretty(koldstore.flush_table(
-  table_name => 'messages'
-));
--- → { ok, job_id, status, error, ... }; check docker logs for WARNING on failures
-```
-
-Inspect mirror catch-up (current WAL vs applied):
-
-```sql
-SELECT jsonb_pretty(koldstore.async_mirror_status());
--- wal.current_lsn = latest commit tip; wal.applied_lsn = mirror catch-up watermark
-```
-
-Inspect the managed table:
-
-```sql
-SELECT jsonb_pretty(
-  koldstore.table_status(table_name => 'messages')
-);
-```
-
-See the [five-minute quickstart](docs/quickstart.md) for a complete reproducible walkthrough.
 
 ## How it works
 
@@ -266,9 +287,7 @@ flowchart LR
 5. Cold visibility is published before matching hot rows are removed.
 6. `KoldMergeScan` combines current hot state, cold history, and mirror metadata for supported reads.
 
-KoldStore does not replace PostgreSQL with another database engine, and Parquet remains an open storage format.
-
-Architecture documentation:
+KoldStore does not replace PostgreSQL with another database engine, and Parquet remains an open storage format. Read and write rules, and how this differs from a warehouse or an export tool, are in the [architecture notes](docs/architecture.md#read-semantics) and the [limitations](docs/limitations.md#write-and-consistency-semantics).
 
 - [Architecture overview](docs/architecture.md)
 - [Managing tables](docs/architecture/manage-table.md)
@@ -276,126 +295,6 @@ Architecture documentation:
 - [Flushing](docs/architecture/flushing-table.md)
 - [Scanning managed tables](docs/architecture/scanning-table.md)
 - [Crate architecture](docs/architecture/crate-architecture.md)
-
-## Read semantics
-
-For a managed table, KoldStore tries to avoid cold work when PostgreSQL or catalog bounds prove that cold rows cannot affect the result.
-
-```text
-Native PostgreSQL candidate
-          ↓
-Can cold data affect the answer?
-          ├── No  → return without opening Parquet
-          └── Yes → inspect only candidate cold segments
-```
-
-The intended long-term execution model is progressive:
-
-```text
-PostgreSQL requests the next row
-          ↓
-Compare the hot candidate with cold metadata bounds
-          ↓
-Open only cold segments that can still affect the result
-          ↓
-Stop reading when PostgreSQL stops requesting rows
-```
-
-Progressive ordered reads, bounded Arrow streaming, late payload materialization, and lower cold-read CPU usage remain active research areas.
-
-## Write and consistency semantics
-
-Foreground `INSERT`, `UPDATE`, and `DELETE` operate on the PostgreSQL heap.
-
-Committed primary-key changes are then applied asynchronously to the latest-state mirror through logical WAL.
-
-Use the explicit consistency fence before work that must observe source changes
-that committed before the fence captured its WAL boundary:
-
-```sql
-SELECT koldstore.wait_for_async_mirror();
-```
-
-Important boundaries:
-
-- The fence does not expose the caller's uncommitted changes. In
-  `REPEATABLE READ` or `SERIALIZABLE`, call it before establishing the snapshot
-  that must include those commits.
-- Standard DML does not currently mutate a row that exists only in cold storage.
-- An unfenced update or delete can temporarily leave an older cold version visible.
-- PostgreSQL row locks, system columns, native uniqueness checks, and predicate
-  locking do not extend to cold Parquet rows.
-- The mirror stores the latest state per primary key; it is not an append-only event history.
-- Primary-key mutation is not supported for managed tables.
-- PostgreSQL-native indexes remain attached only to hot rows.
-
-These are preview limitations, not hidden compatibility guarantees.
-
-## Benchmark snapshot
-
-The current storage comparison uses:
-
-- PostgreSQL 16
-- 10 million rows
-- A 100,000-row hot limit
-- Approximately 9.9 million flushed rows
-- zstd-compressed Parquet
-
-Draft single-sample refresh (2026-08-07). Storage wins match the prior published
-shape; cold point-lookup recovered vs the 2026-08-06 draft but remains below
-the Aug 1 baseline — see [RESULTS.md](docs/benchmarks/RESULTS.md).
-
-| Metric | PostgreSQL only | PostgreSQL + KoldStore |
-|---|---:|---:|
-| Total hot + cold footprint | 5.85 GiB | 670.82 MiB |
-| PostgreSQL-resident footprint | 5.85 GiB | 72.23 MiB |
-| Index footprint | 414.86 MiB | 11.45 MiB |
-| `VACUUM (FULL, ANALYZE)` | 142.2 s | 3.86 s |
-| Foreground insert throughput | 100,214 rows/s | 96,867 rows/s |
-| Foreground update throughput | 86,487 rows/s | 57,131 rows/s |
-| Hot point-query p99 | 339 µs | 486 µs |
-| Cold point-query p99 | 283 µs | 3.02 ms |
-
-The storage and maintenance reductions are the intended benefit.
-
-KoldStore is not currently a universal query accelerator:
-
-- Cold point lookups are slower than native PostgreSQL B-tree lookups.
-- Mixed hot/cold reads remain slower than native heap/index access.
-- Update overhead remains material.
-- Flush peak RSS scales with `max_rows_per_file` (streaming, not O(rows flushed));
-  keep file sizes small on low-RAM hosts — see
-  [Memory and small machines](docs/performance.md#memory-and-small-machines).
-
-These are controlled benchmark results, not guarantees. Hardware, schema shape, row width, compression, object storage, file sizing, and access patterns can materially change the outcome.
-
-- [Latest benchmark results](docs/benchmarks/RESULTS.md)
-- [Benchmark methodology and reproduction](docs/benchmarks/README.md)
-
-## Good fit
-
-KoldStore is being designed for append-heavy or history-heavy application tables where old rows become less active but must remain available.
-
-Examples:
-
-- Messages and conversations
-- Audit and compliance logs
-- AI prompts, outputs, traces, and tool calls
-- Notifications and activity feeds
-- Application events
-- Completed workflow history
-- User or tenant history
-- Selected IoT and telemetry workloads
-
-A strong candidate usually has:
-
-```text
-large historical share
-+ small active working set
-+ long retention
-+ infrequent cold access
-+ operational control over PostgreSQL
-```
 
 ## Not a good fit yet
 
@@ -411,26 +310,6 @@ KoldStore should not currently be used for:
 - Systems that cannot tolerate cold-storage availability affecting a query
 
 See the full [limitations](docs/limitations.md).
-
-## How KoldStore differs
-
-KoldStore is not intended to be:
-
-- A replacement for PostgreSQL
-- A data warehouse
-- A general analytics engine
-- A generic Parquet import/export function
-- A time-series-only database
-- A proprietary archive format
-
-Its focus is the lifecycle of ordinary PostgreSQL application-history tables:
-
-```text
-keep PostgreSQL as the application interface
-+ keep the active working set hot
-+ move historical rows to open Parquet
-+ preserve supported original-table reads
-```
 
 ## Requirements
 
@@ -451,94 +330,21 @@ Read the following before managing a table:
 - [Performance / small-machine memory](docs/performance.md#memory-and-small-machines)
 - [Backup and operations](docs/backup-and-operations.md)
 
-## Research roadmap
+## Longer notes
 
-Near-term implementation research:
+Research questions, the read path, how KoldStore differs from a warehouse, the roadmap lists, and the research principles moved out of this page:
 
-1. Preserve native PostgreSQL performance for hot-dominant queries.
-2. Finish progressive, bounded Arrow and Parquet reads.
-3. Improve cold point lookups with statistics, Bloom filters, and page indexes.
-4. Add compaction for obsolete versions, tombstones, and small files.
-5. Complete direct cold-row DML semantics.
-6. Deliver coordinated backup, restore, export, and recovery tooling.
-7. Expand schema-evolution support.
-8. Add tenant-scoped object paths and lifecycle operations.
+- [Research questions, roadmap, and principles](docs/roadmap.md#research-questions)
+- [Read semantics and how this differs](docs/architecture.md#read-semantics)
+- [Write and consistency boundaries](docs/limitations.md#write-and-consistency-semantics)
 
-Longer-term research:
-
-- Lightweight branches over shared immutable cold history
-- Per-tenant export, restore, deletion, and migration
-- Easier rebalancing of active tenant working sets
-- Cold vector side indexes
-- Alternative cold formats
-- Cross-engine access to published cold data
-
-See the full [roadmap](docs/roadmap.md).
-
-## Research principles
-
-KoldStore is guided by several principles:
-
-1. **PostgreSQL remains the application interface.**
-2. **The active working set belongs in PostgreSQL.**
-3. **Historical storage should use open formats.**
-4. **Correctness is more important than transparent-looking magic.**
-5. **Cold data should not be opened merely because it exists.**
-6. **Benchmarks must publish tradeoffs, not only wins.**
-7. **Negative results are valuable research output.**
-
-## Help shape the project
-
-KoldStore is early enough that real workloads and negative results can still change the architecture.
-
-The most valuable contribution may be a workload report rather than code.
-
-Useful information includes:
-
-- PostgreSQL version
-- Table schema
-- Total table and index size
-- Monthly growth
-- Estimated hot-working-set size
-- Percentage of queries reading historical rows
-- Update and delete behavior
-- Storage backend
-- A sanitized `EXPLAIN (ANALYZE, FORMAT JSON)` plan
-
-Contribution areas include:
-
-- PostgreSQL planner and executor integration
-- Logical WAL decoding
-- Rust
-- Arrow and Parquet
-- Object storage
-- Crash recovery
-- Benchmarks
-- Testing
-- Documentation
-- Operational tooling
-
-Useful contribution paths:
-
-- Reproduce the published benchmarks
-- Test a real application-history table
-- Share plans that open too much cold data
-- Improve planner integration and progressive reads
-- Add concurrency, recovery, and integrity tests
-- Challenge assumptions in the architecture documents
-- Improve installation and operator documentation
-
-Links:
-
-- [Open issues](https://github.com/kalamdb/koldstore/issues)
-- [Contribution guide](CONTRIBUTING.md)
-- [Development guide](docs/development.md)
-- [Crate architecture](docs/architecture/crate-architecture.md)
-- [Code of conduct](CODE_OF_CONDUCT.md)
-
-⭐ **Star the repository to follow experiments, benchmarks, architectural decisions, and progress toward a production-ready implementation.**
+Workload reports and contribution areas are in [CONTRIBUTING.md](CONTRIBUTING.md). [Good first issues](https://github.com/kalamdb/koldstore/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) are labeled in the tracker. Security reports go to [SECURITY.md](SECURITY.md).
 
 ## License
 
-Apache License 2.0.
-Copyright 2026 KoldStore contributors.
+[Apache License 2.0](LICENSE). Copyright 2026 KoldStore contributors.
+
+- [LICENSE](LICENSE)
+- [CONTRIBUTING.md](CONTRIBUTING.md)
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- [SECURITY.md](SECURITY.md)

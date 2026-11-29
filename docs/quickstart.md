@@ -61,7 +61,7 @@ SELECT
   gs % 3,
   'message-' || lpad(gs::text, 6, '0'),
   'hello from row ' || gs
-FROM generate_series(1, 1012) AS gs;
+FROM generate_series(1, 2000) AS gs;
 ```
 
 ## 3. Manage the table
@@ -73,14 +73,16 @@ SELECT koldstore.manage_table(
   hot_row_limit     => 1000,
   min_flush_rows    => 1,
   max_rows_per_file => 1000,
-  migration_order_by => 'id'
+  migration_order_by => 'id',
+  auto_flush        => false
 ) AS manage_job_id;
 ```
 
-`hot_row_limit` keeps at most 1000 primary keys hot. When the mirror tracks
-more than 1000 keys, `koldstore.flush_table` moves only the oldest excess rows
-by mirror `seq` to cold storage. The low `min_flush_rows` keeps this small
-tutorial predictable; production tables usually use `1000` or higher.
+`hot_row_limit` is how many of the newest primary keys a flush leaves hot. It
+does not cap the heap by itself. With `auto_flush => false`, all 2000 rows stay
+hot until the `flush_table` step below, which moves the oldest 1000 once at
+least `max_rows_per_file` rows are past that target. The low `min_flush_rows`
+keeps the tutorial predictable; production tables usually use `1000` or higher.
 Keep `max_rows_per_file` small on low-RAM hosts — flush peak RSS scales with
 that setting, not with total rows flushed. See
 [Memory and small machines](performance.md#memory-and-small-machines).
@@ -118,8 +120,13 @@ The fence covers committed WAL only; it cannot expose the caller's uncommitted
 changes. In `REPEATABLE READ` or `SERIALIZABLE`, run it before beginning the
 transaction/snapshot that must include those commits.
 
-`flush_table` performs this catch-up automatically. To remove the logical slot
-and publication, first unmanage every managed table and then run:
+Queue-mode `flush_table` does not catch the mirror up before it decides whether
+work is due. That check uses the mirror as it stands, so call
+`wait_for_async_mirror()` first when these inserts must count; otherwise the
+call can return `not_due` while apply is still behind. Once a job is running,
+the executor applies committed WAL before it selects rows.
+
+To remove the logical slot and publication, first unmanage every managed table and then run:
 
 ```sql
 SELECT koldstore.disable_async_mirror();
@@ -173,8 +180,8 @@ LIMIT 3;
   3 | 332882280173285376 |  1
 ```
 
-With 1012 keys and `hot_row_limit => 1000`, all rows are still hot immediately
-after management. Nothing is cold yet:
+With 2000 keys, `hot_row_limit => 1000`, and `auto_flush => false`, all rows
+are still hot immediately after management. Nothing is cold yet:
 
 ```sql
 SELECT
@@ -186,43 +193,51 @@ SELECT
 ```text
  hot_rows | mirror_rows | cold_row_count
 ----------+-------------+----------------
-     1012 |        1012 |              0
+     2000 |        2000 |              0
 ```
 
 ## 5. Flush to cold
 
-`koldstore.flush_table` evaluates the configured flush policy, enqueues a durable
-flush job (or reuses one already active), starts a queue executor, and returns
-the job UUID immediately. With `hot_row_limit => 1000` and 1012 tracked keys,
-only the 12 oldest mirror entries move to cold storage; the newest 1000 keys
-stay hot.
+`koldstore.flush_table` returns jsonb. In the default queue mode it does not
+wait for a worker. Call `wait_for_async_mirror` first so the mirror has the
+inserted keys; otherwise the due-check can still return `not_due`. With these
+settings, 1000 of the 2000 keys are eligible. Checked on PostgreSQL 18. The
+job id changes every run:
 
 ```sql
+SELECT koldstore.wait_for_async_mirror();
 SELECT jsonb_pretty(koldstore.flush_table(table_name => 'app.messages'));
--- job_id is null when status = not_due (nothing to flush yet)
 ```
 
 ```text
-             flush_job_id
---------------------------------------
- e30eb374-a9db-4ff1-97d3-72f8511dfc60
+{
+    "ok": true,
+    "error": null,
+    "force": false,
+    "job_id": "95cdf865-4bd9-40ec-8b70-21999b2335b0",
+    "reason": "job durably enqueued; supervisor dispatches a one-shot executor after commit",
+    "status": "queued",
+    "execution": "queue",
+    "rows_flushed": null,
+    "estimated_rows": 1000
+}
 ```
 
-Poll the job until it completes (queue mode does not wait inside `flush_table`):
+Poll the job until it completes:
 
 ```sql
 SELECT status, rows_flushed
 FROM koldstore.jobs
-WHERE id = 'e30eb374-a9db-4ff1-97d3-72f8511dfc60'::uuid;
+WHERE id = '95cdf865-4bd9-40ec-8b70-21999b2335b0'::uuid;
 ```
 
 ```text
- status    | rows_flushed
+  status   | rows_flushed
 -----------+--------------
- completed |           12
+ completed |         1000
 ```
 
-The application table still returns all rows through `KoldMergeScan`:
+The application table still returns every row, including the cold ones:
 
 ```sql
 SELECT count(*) FROM app.messages;
@@ -231,10 +246,12 @@ SELECT count(*) FROM app.messages;
 ```text
  count
 -------
-  1012
+  2000
 ```
 
-Cold files are written below the storage root using the table namespace and name:
+Failures also show up as `WARNING` in the PostgreSQL log.
+
+Cold files, once a flush publishes them, are written below the storage root:
 
 ```text
 /tmp/koldstore-demo/app/messages/
@@ -250,8 +267,9 @@ Schedule periodic flush with [pg_cron](operations/scheduling.md).
 SELECT jsonb_pretty(koldstore.table_status(table_name => 'app.messages'));
 ```
 
-After the sample flush you should see roughly `hot_rows = 1000`,
-`cold_row_count = 12`, and `manifest_state = 'in_sync'`.
+After the flush above, `hot_rows` is 1000, `mirror_rows` is 1000,
+`cold_row_count` is 1000, `cold_segment_count` is 1, and `manifest_state` is
+`in_sync`.
 
 Field meanings, sample JSON, and job-progress queries are in
 [`koldstore.table_status`](sql-api.md#koldstoretable_status).
