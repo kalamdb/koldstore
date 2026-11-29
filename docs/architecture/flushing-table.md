@@ -56,13 +56,15 @@ background WAL applier keeps writing `__cl` while that work runs, so
 `changes_since` can stay near real-time for new commits on other (and the same)
 tables.
 
-The slot/apply lock is acquired only inside finalize via try-lock + bounded
-retry (`with_slot_lock_retry`, ~10s). That lock serializes **mirror apply vs
-flush prune**, not heap DML: user `INSERT`/`UPDATE`/`DELETE`/`SELECT` on the
-source table do not take it. Encode and object upload hold neither the slot
-lock nor a table lock, so concurrent sessions keep committing under MVCC.
+The slot/apply lock is acquired only inside finalize by waiting on the lock
+queue (`with_slot_lock_retry`, ~10s `lock_timeout`). A try-lock poll does not
+join that queue, so the next apply tick cuts in front for the whole deadline.
+The lock serializes **mirror apply vs flush prune**, not heap DML: user
+`INSERT`/`UPDATE`/`DELETE`/`SELECT` on the source table do not take it. Encode
+and object upload hold neither the slot lock nor a table lock, so concurrent
+sessions keep committing under MVCC.
 
-The WAL applier also try-locks. If finalize already holds the slot lock, the
+The WAL applier still try-locks. Once finalize holds the slot lock, the
 applier yields and retries instead of blocking heap-unrelated apply behind a
 re-taken lock. Per-tick GUC budgets are unchanged (`0` = drain the current
 fence in one apply transaction).
@@ -82,7 +84,7 @@ See [operations/scheduling.md](../operations/scheduling.md).
 
 After manifest publish and before `prune_flushed_hot_rows`:
 
-1. Acquire the apply/slot lock (try-lock with bounded retry)
+1. Acquire the apply/slot lock (queued wait, bounded by `lock_timeout`)
 2. Bounded pre-lock catch-up so target-table sequences sit above `max_seq`
 3. `LOCK TABLE ONLY … IN SHARE ROW EXCLUSIVE MODE` (local `lock_timeout`)
 4. Capture durable WAL upper bound and run the prune fence apply

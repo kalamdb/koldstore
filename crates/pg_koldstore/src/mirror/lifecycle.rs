@@ -276,10 +276,98 @@ fn validate_slot(slot: &str) -> Result<(), String> {
 ///
 /// Transaction-scoped advisory lock. Flush must not hold this during Parquet
 /// encode/upload — only during claim-time watermark reads (optional) and the
-/// finalize fence. Flush finalize and the WAL applier both [`try_lock_slot`] so
-/// a waiting finalize is not starved by the next apply tick.
+/// finalize fence. The WAL applier uses [`try_lock_slot`] and yields when
+/// finalize already holds the lock. Finalize itself waits on the queue via
+/// [`lock_slot_within`]; a try-lock poll never joins that queue, so the next
+/// apply tick cuts in front for the whole deadline.
 pub(crate) fn lock_slot(database_oid: u32) -> Result<(), String> {
     lock_database(APPLY_LOCK_NAMESPACE, database_oid)
+}
+
+/// Waits on the slot-lock queue until this transaction holds it or `timeout` elapses.
+///
+/// The caller must already be inside a transaction. On timeout the caller's
+/// transaction is still usable and this returns `Ok(false)`. A granted lock is
+/// held until that transaction commits.
+///
+/// # Errors
+///
+/// Returns an error when PostgreSQL cannot start the wait or evaluate the lock
+/// for a reason other than `lock_timeout`.
+pub(crate) fn lock_slot_within(database_oid: u32, timeout: Duration) -> Result<bool, String> {
+    let previous_timeout = pgrx::Spi::get_one_with_args::<String>(
+        "SELECT pg_catalog.current_setting($1)",
+        &[DatumWithOid::from("lock_timeout")],
+    )
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "lock_timeout lookup returned no row".to_string())?;
+    let timeout_ms = timeout.as_millis();
+    let timeout_setting = format!("{timeout_ms}ms");
+
+    unsafe {
+        pgrx::pg_sys::BeginInternalSubTransaction(std::ptr::null());
+    }
+    let outcome = pgrx::PgTryBuilder::new(|| {
+        set_local_guc("lock_timeout", &timeout_setting)?;
+        lock_database(APPLY_LOCK_NAMESPACE, database_oid)?;
+        set_local_guc("lock_timeout", &previous_timeout)?;
+        Ok(true)
+    })
+    .catch_others(|error| {
+        if lock_not_available(&error) {
+            Ok(false)
+        } else {
+            Err(format!("slot lock wait: {}", caught_message(&error)))
+        }
+    })
+    .catch_rust_panic(|error| Err(format!("slot lock wait panic: {}", caught_message(&error))))
+    .execute();
+
+    let release = matches!(outcome, Ok(true));
+    unsafe {
+        if pgrx::pg_sys::GetCurrentTransactionNestLevel() > 1 {
+            if release && !pgrx::pg_sys::IsAbortedTransactionBlockState() {
+                pgrx::pg_sys::ReleaseCurrentSubTransaction();
+            } else {
+                pgrx::pg_sys::RollbackAndReleaseCurrentSubTransaction();
+            }
+        }
+    }
+    if unsafe { pgrx::pg_sys::IsAbortedTransactionBlockState() } {
+        return Err("slot lock wait aborted the transaction".to_string());
+    }
+    outcome
+}
+
+fn set_local_guc(name: &str, value: &str) -> Result<(), String> {
+    pgrx::Spi::run_with_args(
+        "SELECT pg_catalog.set_config($1, $2, true)",
+        &[DatumWithOid::from(name), DatumWithOid::from(value)],
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn lock_not_available(error: &pgrx::pg_sys::panic::CaughtError) -> bool {
+    use pgrx::pg_sys::errcodes::PgSqlErrorCode;
+    use pgrx::pg_sys::panic::CaughtError;
+
+    let report = match error {
+        CaughtError::PostgresError(report) | CaughtError::ErrorReport(report) => report,
+        CaughtError::RustPanic { ereport, .. } => ereport,
+    };
+    report.sql_error_code() == PgSqlErrorCode::ERRCODE_LOCK_NOT_AVAILABLE
+        || report.message().contains("lock timeout")
+}
+
+fn caught_message(error: &pgrx::pg_sys::panic::CaughtError) -> String {
+    use pgrx::pg_sys::panic::CaughtError;
+
+    match error {
+        CaughtError::PostgresError(report) | CaughtError::ErrorReport(report) => {
+            report.message().to_string()
+        }
+        CaughtError::RustPanic { ereport, .. } => ereport.message().to_string(),
+    }
 }
 
 /// Non-blocking variant of [`lock_slot`].
@@ -294,7 +382,7 @@ pub(crate) fn try_lock_slot(database_oid: u32) -> Result<bool, String> {
     try_lock_database(APPLY_LOCK_NAMESPACE, database_oid)
 }
 
-/// How long flush finalize polls [`try_lock_slot`] before failing the job.
+/// How long flush finalize waits on the slot-lock queue before failing the job.
 pub(crate) const SLOT_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Poll interval while waiting for another backend to release the logical slot.
