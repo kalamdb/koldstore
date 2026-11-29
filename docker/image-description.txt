@@ -58,11 +58,15 @@ ALTER TABLE messages SET (
   koldstore_max_rows_per_file = 1000
 );
 
-INSERT INTO messages (id, body)
-SELECT gs, 'row ' || gs FROM generate_series(1, 1012) AS gs;
+SELECT koldstore.set_table_auto_flush('messages'::regclass, false);
 
--- 12 rows over the hot limit is below max_rows_per_file (1000), so this
--- returns status=not_due. count(*) stays 1012 and every row is still hot.
+INSERT INTO messages (id, body)
+SELECT gs, 'row ' || gs FROM generate_series(1, 2000) AS gs;
+
+-- Wait until the mirror has the inserts, or flush_table can return not_due.
+SELECT koldstore.wait_for_async_mirror();
+-- Returns status=queued. The job then completes with rows_flushed=1000.
+-- count(*) stays 2000; table_status shows hot_rows=1000, cold_row_count=1000.
 SELECT jsonb_pretty(koldstore.flush_table(table_name => 'messages'::regclass));
 SELECT count(*) FROM messages;
 ```

@@ -160,36 +160,75 @@ ALTER TABLE messages SET (
   koldstore_max_rows_per_file = 1000
 );
 
-INSERT INTO messages (id, body)
-SELECT gs, 'row ' || gs FROM generate_series(1, 1012) AS gs;
+-- Default auto-flush would also move these rows. Turn it off so the
+-- flush_table call below is the one that writes Parquet.
+SELECT koldstore.set_table_auto_flush('messages'::regclass, false);
 
+INSERT INTO messages (id, body)
+SELECT gs, 'row ' || gs FROM generate_series(1, 2000) AS gs;
+
+-- The mirror must see the inserts before flush_table decides the work is due.
+SELECT koldstore.wait_for_async_mirror();
 SELECT jsonb_pretty(koldstore.flush_table(table_name => 'messages'::regclass));
-SELECT count(*) FROM messages;
 ```
 
-A Parquet file is written only when at least `max_rows_per_file` rows (1000 here) are past the hot limit. Twelve extra rows are not enough, so this call does not flush. Checked on PostgreSQL 18:
+A Parquet file is written when at least `max_rows_per_file` rows (1000 here) are past the hot limit. Two thousand inserts leave 1000 eligible rows. Queue mode returns as soon as the job is durable. Checked on PostgreSQL 18. The job id changes every run:
 
 ```text
 {
     "ok": true,
     "error": null,
     "force": false,
-    "job_id": null,
-    "reason": "no flush work due (policy selection empty, or excess below max_rows_per_file)",
-    "status": "not_due",
+    "job_id": "0f6a0c96-b78b-412a-b953-0a06d2f9b6a9",
+    "reason": "job durably enqueued; supervisor dispatches a one-shot executor after commit",
+    "status": "queued",
     "execution": "queue",
     "rows_flushed": null,
-    "estimated_rows": 0
+    "estimated_rows": 1000
 }
+```
+
+The executor then finishes the job. On that run it completed with 1000 rows flushed:
+
+```sql
+SELECT status, rows_flushed
+FROM koldstore.jobs
+WHERE job_type = 'flush'
+ORDER BY created_at DESC
+LIMIT 1;
+```
+
+```text
+  status   | rows_flushed
+-----------+--------------
+ completed |         1000
+```
+
+`count(*)` is unchanged, because the original table still returns the cold rows:
+
+```sql
+SELECT count(*) FROM messages;
 ```
 
 ```text
  count
 -------
-  1012
+  2000
 ```
 
-Every row is still hot. `count(*)` is 1012 because nothing has left the heap yet. After a flush that does publish a file, supported reads of the original table still return the cold rows.
+`table_status` shows the split. The 1000 oldest keys are cold; the newest 1000 stay hot:
+
+```sql
+SELECT
+  (koldstore.table_status('messages'::regclass)::jsonb->>'hot_rows')::int AS hot_rows,
+  (koldstore.table_status('messages'::regclass)::jsonb->>'cold_row_count')::int AS cold_row_count;
+```
+
+```text
+ hot_rows | cold_row_count
+----------+----------------
+     1000 |           1000
+```
 
 `koldstore.manage_table(...)` registers the same kind of table. `ALTER TABLE ... SET` is the shorter path above. The [quickstart](docs/quickstart.md) uses `manage_table` and walks through preload, the mirror, and `EXPLAIN`. Names and defaults: [SQL API](docs/sql-api.md).
 

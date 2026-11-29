@@ -61,7 +61,7 @@ SELECT
   gs % 3,
   'message-' || lpad(gs::text, 6, '0'),
   'hello from row ' || gs
-FROM generate_series(1, 1012) AS gs;
+FROM generate_series(1, 2000) AS gs;
 ```
 
 ## 3. Manage the table
@@ -73,14 +73,17 @@ SELECT koldstore.manage_table(
   hot_row_limit     => 1000,
   min_flush_rows    => 1,
   max_rows_per_file => 1000,
-  migration_order_by => 'id'
+  migration_order_by => 'id',
+  auto_flush        => false
 ) AS manage_job_id;
 ```
 
-`hot_row_limit` keeps at most 1000 primary keys hot. When the mirror tracks
-more than 1000 keys, `koldstore.flush_table` moves only the oldest excess rows
-by mirror `seq` to cold storage. The low `min_flush_rows` keeps this small
-tutorial predictable; production tables usually use `1000` or higher.
+`hot_row_limit` keeps at most 1000 primary keys hot. A flush writes a Parquet
+file only when at least `max_rows_per_file` rows are past that limit, so this
+tutorial loads 2000 rows and then moves the oldest 1000. `auto_flush => false`
+keeps the worker from doing that first; the `flush_table` step below is the
+call that writes the file. The low `min_flush_rows` keeps the tutorial
+predictable; production tables usually use `1000` or higher.
 Keep `max_rows_per_file` small on low-RAM hosts — flush peak RSS scales with
 that setting, not with total rows flushed. See
 [Memory and small machines](performance.md#memory-and-small-machines).
@@ -173,8 +176,8 @@ LIMIT 3;
   3 | 332882280173285376 |  1
 ```
 
-With 1012 keys and `hot_row_limit => 1000`, all rows are still hot immediately
-after management. Nothing is cold yet:
+With 2000 keys, `hot_row_limit => 1000`, and `auto_flush => false`, all rows
+are still hot immediately after management. Nothing is cold yet:
 
 ```sql
 SELECT
@@ -186,19 +189,19 @@ SELECT
 ```text
  hot_rows | mirror_rows | cold_row_count
 ----------+-------------+----------------
-     1012 |        1012 |              0
+     2000 |        2000 |              0
 ```
 
 ## 5. Flush to cold
 
 `koldstore.flush_table` returns jsonb. In the default queue mode it does not
-wait for a worker. A Parquet file is written only when at least
-`max_rows_per_file` rows are past the hot limit. With `hot_row_limit => 1000`,
-`max_rows_per_file => 1000`, and 1012 tracked keys, only 12 rows are eligible,
-so the call is not due and every row stays hot. Checked on PostgreSQL 18 with
-`manage_table` and these settings:
+wait for a worker. Call `wait_for_async_mirror` first so the mirror has the
+inserted keys; otherwise the due-check can still return `not_due`. With these
+settings, 1000 of the 2000 keys are eligible. Checked on PostgreSQL 18. The
+job id changes every run:
 
 ```sql
+SELECT koldstore.wait_for_async_mirror();
 SELECT jsonb_pretty(koldstore.flush_table(table_name => 'app.messages'));
 ```
 
@@ -207,14 +210,30 @@ SELECT jsonb_pretty(koldstore.flush_table(table_name => 'app.messages'));
     "ok": true,
     "error": null,
     "force": false,
-    "job_id": null,
-    "reason": "no flush work due (policy selection empty, or excess below max_rows_per_file)",
-    "status": "not_due",
+    "job_id": "95cdf865-4bd9-40ec-8b70-21999b2335b0",
+    "reason": "job durably enqueued; supervisor dispatches a one-shot executor after commit",
+    "status": "queued",
     "execution": "queue",
     "rows_flushed": null,
-    "estimated_rows": 0
+    "estimated_rows": 1000
 }
 ```
+
+Poll the job until it completes:
+
+```sql
+SELECT status, rows_flushed
+FROM koldstore.jobs
+WHERE id = '95cdf865-4bd9-40ec-8b70-21999b2335b0'::uuid;
+```
+
+```text
+  status   | rows_flushed
+-----------+--------------
+ completed |         1000
+```
+
+The application table still returns every row, including the cold ones:
 
 ```sql
 SELECT count(*) FROM app.messages;
@@ -223,15 +242,10 @@ SELECT count(*) FROM app.messages;
 ```text
  count
 -------
-  1012
+  2000
 ```
 
-`count(*)` is 1012 because the rows are still in the heap. Insert enough rows
-for the excess to reach `max_rows_per_file` before a cold file appears. When a
-flush does run, queue mode returns `status = queued` and a `job_id`. Poll
-`koldstore.jobs` until `status = completed`. Failures also show up as
-`WARNING` in the PostgreSQL log. After a published flush, the same `count(*)`
-still returns hot and cold rows through `KoldMergeScan`.
+Failures also show up as `WARNING` in the PostgreSQL log.
 
 Cold files, once a flush publishes them, are written below the storage root:
 
@@ -249,8 +263,9 @@ Schedule periodic flush with [pg_cron](operations/scheduling.md).
 SELECT jsonb_pretty(koldstore.table_status(table_name => 'app.messages'));
 ```
 
-After the 1012-row sample above, `hot_rows` is 1012 and `cold_row_count` is 0.
-There is no cold manifest yet.
+After the flush above, `hot_rows` is 1000, `mirror_rows` is 1000,
+`cold_row_count` is 1000, `cold_segment_count` is 1, and `manifest_state` is
+`in_sync`.
 
 Field meanings, sample JSON, and job-progress queries are in
 [`koldstore.table_status`](sql-api.md#koldstoretable_status).
