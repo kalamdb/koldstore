@@ -54,6 +54,19 @@ KoldStore includes a working experimental PostgreSQL extension, reproducible ben
 >
 > Direct cold-row DML, compaction, coordinated backup and recovery, broader schema evolution, and several execution optimizations remain under active research.
 
+## A long-run storage win
+
+KoldStore is not a way to beat PostgreSQL on raw throughput. On a fresh table it can be somewhat slower, because mirroring committed WAL and flushing historical rows to Parquet has a cost.
+
+The win is long-run. As a table ages and rows accumulate, the hot heap stays small, indexes stay tight, and `VACUUM` (including `VACUUM FULL`) has far less to process. Index maintenance and ordinary operations stay cheap instead of growing with the retained history.
+
+Manage only the tables that grow forever. In a TPC-C-style workload, the append-heavy `HISTORY` table is offloaded to Parquet while customer, orders, and stock keep working as usual inside PostgreSQL.
+
+Measured on `166efdc`:
+
+- CI storage bench (10,000 rows, 8,000 flushed): hot heap plus `__cl` mirror 1.27 MiB versus 5.59 MiB plain; total hot and cold storage 2.15 MiB versus 6.42 MiB; `VACUUM` 43.7 ms versus 303.8 ms.
+- HammerDB TPROC-C, PostgreSQL 18, release build, 2 warehouses, 2 virtual users, 2 minutes, only `HISTORY` managed: mean NOPM about 21% lower than plain PostgreSQL on the same VM and the same seed. That short run is the offload cost, not the storage win.
+
 ## Why KoldStore?
 
 PostgreSQL application tables often grow because history is retained for years:
