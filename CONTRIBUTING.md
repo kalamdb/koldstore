@@ -58,7 +58,7 @@ PostgreSQL-free shell/contract tests for the extension adapter live in `crates/p
 Run the full in-server matrix:
 
 ```bash
-for v in 15 16 17 18; do
+for v in 15 16 17 18 19; do
   RUST_TEST_THREADS=1 cargo pgrx test --manifest-path crates/pg_koldstore/Cargo.toml pg$v
 done
 ```
@@ -139,3 +139,33 @@ Please include enough information to reproduce the problem:
 * Relevant logs, errors, or `EXPLAIN` output
 
 Never include passwords, access keys, connection strings, or other secrets.
+
+## Workload reports
+
+KoldStore is early enough that real workloads and negative results can still change the architecture. The most valuable contribution may be a workload report rather than code.
+
+Useful information includes:
+
+- PostgreSQL version
+- Table schema
+- Total table and index size
+- Monthly growth
+- Estimated hot-working-set size
+- Percentage of queries reading historical rows
+- Update and delete behavior
+- Storage backend
+- A sanitized `EXPLAIN (ANALYZE, FORMAT JSON)` plan
+
+Contribution areas include PostgreSQL planner and executor integration, logical WAL decoding, Rust, Arrow and Parquet, object storage, crash recovery, benchmarks, testing, documentation, and operational tooling.
+
+Useful contribution paths:
+
+- Reproduce the published benchmarks
+- Test a real application-history table
+- Share plans that open too much cold data
+- Improve planner integration and progressive reads
+- Add concurrency, recovery, and integrity tests
+- Challenge assumptions in the architecture documents
+- Improve installation and operator documentation
+
+[Good first issues](https://github.com/kalamdb/koldstore/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) use the `good first issue` label. Security reports go to [SECURITY.md](SECURITY.md). The project license is [Apache 2.0](LICENSE). Please follow the [code of conduct](CODE_OF_CONDUCT.md).

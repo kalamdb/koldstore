@@ -7,7 +7,7 @@ cd "$ROOT_DIR"
 
 TAPE="docs/demo/koldstore.tape"
 OUTPUT="docs/assets/koldstore-demo.gif"
-IMAGE="${KOLDSTORE_DEMO_IMAGE:-jamals86/pg-koldstore:latest}"
+IMAGE="${KOLDSTORE_DEMO_IMAGE:-kalamdb/pg-koldstore:latest}"
 PLATFORM="${KOLDSTORE_DEMO_PLATFORM:-linux/amd64}"
 
 usage() {
@@ -18,7 +18,7 @@ Usage:
   scripts/build/generate-readme-demo.sh
 
 Environment:
-  KOLDSTORE_DEMO_IMAGE     Docker image (default: jamals86/pg-koldstore:latest)
+  KOLDSTORE_DEMO_IMAGE     Docker image (default: kalamdb/pg-koldstore:latest)
   KOLDSTORE_DEMO_PLATFORM  docker pull/run platform (default: linux/amd64)
 
 Requires: vhs, docker, ffmpeg, ttyd

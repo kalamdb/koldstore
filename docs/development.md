@@ -187,19 +187,19 @@ KOLDSTORE_MINIO=1 cargo nextest run -p koldstore-storage --test storage_minio
 
 ## Published try-it Docker image
 
-Release builds can publish a PostgreSQL 16 image with prebuilt `koldstore` and
-`pg_cron` (no extension rebuild) to Docker Hub (`jamals86/pg-koldstore`) and
-GitHub Packages / GHCR (`ghcr.io/kalamdb/pg-koldstore`). Enable `docker_push` on
-the Release workflow after setting `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`
-(GHCR uses the workflow `GITHUB_TOKEN`). The Hub token needs `read`/`write`/
-`delete` scope so the job can update the repository overview from
-`docker/image-description.txt` after a successful push.
+Release builds can publish prebuilt `koldstore` and `pg_cron` (no extension
+rebuild) to Docker Hub (`kalamdb/pg-koldstore`) and GitHub Packages / GHCR
+(`ghcr.io/kalamdb/pg-koldstore`). Enable `docker_push` on the Release workflow
+after setting `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (GHCR uses the workflow
+`GITHUB_TOKEN`). The Hub token needs `read`/`write`/`delete` scope so the job
+can update the repository overview from `docker/image-description.txt` after a
+successful push.
 
 ```bash
-docker pull ghcr.io/kalamdb/pg-koldstore:latest   # PostgreSQL 18
-docker run --rm -e POSTGRES_PASSWORD=postgres -p 5432:5432 ghcr.io/kalamdb/pg-koldstore:latest
-# or: docker pull jamals86/pg-koldstore:latest
-# PostgreSQL 16: jamals86/pg-koldstore:pg16  /  :<version>-pg16
+docker pull kalamdb/pg-koldstore:latest   # PostgreSQL 18, amd64+arm64
+docker run --rm -e POSTGRES_PASSWORD=postgres -p 5432:5432 kalamdb/pg-koldstore:latest
+# same tags: ghcr.io/kalamdb/pg-koldstore:latest
+# pg19: amd64+arm64. pg16 and pg17: amd64.
 # psql postgres://postgres:postgres@127.0.0.1:5432/koldstoredb
 # koldstore is created on first boot; built-in auto-flush handles hot_row_limit
 # pg_cron is optional if you want to schedule manual flush_table yourself
@@ -207,9 +207,10 @@ docker run --rm -e POSTGRES_PASSWORD=postgres -p 5432:5432 ghcr.io/kalamdb/pg-ko
 
 Local source builds still use `docker/run.sh` / `docker/Dockerfile` (compiles the
 extension). The release image uses `docker/Dockerfile.release` (default
-`PG_MAJOR=18`) and `docker/test-release-image.sh`. Release CI publishes PG18
-(amd64+arm64, `:latest`) and PG16 (amd64); PG17 (amd64) is opt-in via
-`docker_push_pg17`. Docker Hub overview content lives in
+`PG_MAJOR=18`) and `docker/test-release-image.sh`. Published floating tags are
+`latest` and `pg18` (amd64+arm64), `pg19` (amd64+arm64), and `pg16` / `pg17`
+(amd64). A Release run includes PG17 only when `docker_push_pg17` is true.
+Docker Hub overview content lives in
 `docker/image-description.txt` and is synced by the Release workflow — not from
 the project `README.md`.
 

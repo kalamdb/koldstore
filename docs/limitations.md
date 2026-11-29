@@ -266,3 +266,29 @@ and a small-host checklist.
 | Vector column value | Yes | Planned with explicit type support |
 | Exact vector scan | Yes | Possible for narrow scans, slower |
 | Approximate vector search | Yes, through pgvector | Future Kalam sidecar index |
+
+## Write and consistency semantics
+
+Moved here from the project README. These are preview limitations, not hidden compatibility guarantees.
+
+Foreground `INSERT`, `UPDATE`, and `DELETE` operate on the PostgreSQL heap.
+
+Committed primary-key changes are then applied asynchronously to the latest-state mirror through logical WAL.
+
+Use the explicit consistency fence before work that must observe source changes that committed before the fence captured its WAL boundary:
+
+```sql
+SELECT koldstore.wait_for_async_mirror();
+```
+
+Important boundaries:
+
+- The fence does not expose the caller's uncommitted changes. In `REPEATABLE READ` or `SERIALIZABLE`, call it before establishing the snapshot that must include those commits.
+- Standard DML does not currently mutate a row that exists only in cold storage.
+- An unfenced update or delete can temporarily leave an older cold version visible.
+- PostgreSQL row locks, system columns, native uniqueness checks, and predicate locking do not extend to cold Parquet rows.
+- The mirror stores the latest state per primary key; it is not an append-only event history.
+- Primary-key mutation is not supported for managed tables.
+- PostgreSQL-native indexes remain attached only to hot rows.
+
+The read path and how KoldStore differs from a warehouse or an export tool are in [architecture](architecture.md#read-semantics).
