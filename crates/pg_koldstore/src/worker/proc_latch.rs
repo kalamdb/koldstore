@@ -44,3 +44,8 @@ unsafe fn is_background_worker(process: *mut pg_sys::PGPROC) -> bool {
 unsafe fn is_background_worker(process: *mut pg_sys::PGPROC) -> bool {
     unsafe { !(*process).isRegularBackend }
 }
+
+#[cfg(feature = "pg19")]
+unsafe fn is_background_worker(process: *mut pg_sys::PGPROC) -> bool {
+    unsafe { (*process).backendType == pg_sys::BackendType::B_BG_WORKER }
+}

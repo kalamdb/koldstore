@@ -16,14 +16,14 @@ Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) when participating.
 
 You will need:
 
-* Rust 1.96 or newer
-* PostgreSQL 15, 16, 17, or 18
+* Rust 1.99.1 or newer
+* PostgreSQL 15, 16, 17, 18, or 19
 * `cargo-nextest`
-* `cargo-pgrx` 0.19.1
+* `cargo-pgrx` 0.20.1
 
 ```bash
 cargo install cargo-nextest --locked
-cargo install cargo-pgrx --version 0.19.1 --locked
+cargo install cargo-pgrx --version 0.20.1 --locked
 cargo pgrx init
 ```
 
@@ -69,7 +69,7 @@ Run the extension E2E tests against one PostgreSQL version:
 scripts/run-pg-e2e.sh 16
 ```
 
-Run the full PostgreSQL 15–18 matrix when changing extension integration, SQL, hooks, scans, migration, or flushing:
+Run the full PostgreSQL 15–19 matrix when changing extension integration, SQL, hooks, scans, migration, or flushing:
 
 ```bash
 scripts/run-pgrx-matrix.sh

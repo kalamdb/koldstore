@@ -548,9 +548,42 @@ fn execute_seq_range_cleanup(
     })
 }
 
+#[cfg(not(feature = "pg19"))]
+type SessionOriginId = pgrx::pg_sys::RepOriginId;
+#[cfg(feature = "pg19")]
+type SessionOriginId = pgrx::pg_sys::ReplOriginId;
+
+/// Reads the origin id stamped onto this transaction's commit record.
+fn session_origin() -> SessionOriginId {
+    unsafe {
+        #[cfg(not(feature = "pg19"))]
+        {
+            pgrx::pg_sys::replorigin_session_origin
+        }
+        #[cfg(feature = "pg19")]
+        {
+            (*std::ptr::addr_of!(pgrx::pg_sys::replorigin_xact_state)).origin
+        }
+    }
+}
+
+/// Sets the origin id stamped onto this transaction's commit record.
+fn set_session_origin(origin: SessionOriginId) {
+    unsafe {
+        #[cfg(not(feature = "pg19"))]
+        {
+            pgrx::pg_sys::replorigin_session_origin = origin;
+        }
+        #[cfg(feature = "pg19")]
+        {
+            (*std::ptr::addr_of_mut!(pgrx::pg_sys::replorigin_xact_state)).origin = origin;
+        }
+    }
+}
+
 std::thread_local! {
-    /// Prior `replorigin_session_origin` to restore after the flush xact ends.
-    static FLUSH_ORIGIN_RESTORE: std::cell::Cell<Option<pgrx::pg_sys::RepOriginId>> =
+    /// Prior session origin to restore after the flush xact ends.
+    static FLUSH_ORIGIN_RESTORE: std::cell::Cell<Option<SessionOriginId>> =
         const { std::cell::Cell::new(None) };
     /// When set, the PG15 named-origin path must `replorigin_session_reset`.
     static FLUSH_ORIGIN_NEEDS_SESSION_RESET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -587,7 +620,7 @@ unsafe extern "C-unwind" fn flush_origin_xact_callback(
                         if needs_reset {
                             pgrx::pg_sys::replorigin_session_reset();
                         }
-                        pgrx::pg_sys::replorigin_session_origin = previous;
+                        set_session_origin(previous);
                     }
                 } else {
                     // Keep the flag from leaking across xacts if restore was cleared.
@@ -603,7 +636,8 @@ unsafe extern "C-unwind" fn flush_origin_xact_callback(
 ///
 /// - PG16+: set `DoNotReplicateId` through commit. Peek `origin=none` filters it
 ///   and no exclusive replication-origin session is required, so parallel flushes
-///   in one database do not contend.
+///   in one database do not contend. PostgreSQL 19 stores that id in
+///   `replorigin_xact_state.origin` instead of `replorigin_session_origin`.
 /// - PG15: named database-scoped origin via `replorigin_session_setup`, serialized
 ///   by an advisory xact lock. pgoutput emits ORIGIN; apply skips that name.
 fn arm_flush_replication_origin() -> Result<(), String> {
@@ -630,25 +664,23 @@ pub(crate) fn flush_replication_origin_is_armed() -> bool {
 /// PG16+ path: stamp `DoNotReplicateId` without `replorigin_session_setup`.
 #[cfg(not(feature = "pg15"))]
 fn arm_do_not_replicate_origin(
-    slot: &std::cell::Cell<Option<pgrx::pg_sys::RepOriginId>>,
+    slot: &std::cell::Cell<Option<SessionOriginId>>,
 ) -> Result<(), String> {
     // `DoNotReplicateId` is `#define DoNotReplicateId PG_UINT16_MAX`. Use
     // `u16::MAX` directly: Windows pgrx bindgen does not always export that
     // macro. Commit special-cases it so `replorigin_session_advance` is skipped
-    // and no session setup is required.
-    unsafe {
-        let previous = pgrx::pg_sys::replorigin_session_origin;
-        pgrx::pg_sys::replorigin_session_origin = u16::MAX;
-        FLUSH_ORIGIN_NEEDS_SESSION_RESET.with(|flag| flag.set(false));
-        slot.set(Some(previous));
-    }
+    // and no session setup is required. `origin=none` still filters the xact.
+    let previous = session_origin();
+    set_session_origin(u16::MAX);
+    FLUSH_ORIGIN_NEEDS_SESSION_RESET.with(|flag| flag.set(false));
+    slot.set(Some(previous));
     Ok(())
 }
 
 /// PG15 path: exclusive named origin, queued behind a database advisory lock.
 #[cfg(feature = "pg15")]
 fn arm_named_flush_origin_pg15(
-    slot: &std::cell::Cell<Option<pgrx::pg_sys::RepOriginId>>,
+    slot: &std::cell::Cell<Option<SessionOriginId>>,
 ) -> Result<(), String> {
     use std::ffi::CString;
 
@@ -688,7 +720,7 @@ fn arm_named_flush_origin_pg15(
     if origin_id == pgrx::pg_sys::InvalidRepOriginId as pgrx::pg_sys::RepOriginId {
         return Err("failed to create koldstore_flush replication origin".to_string());
     }
-    let previous = unsafe { pgrx::pg_sys::replorigin_session_origin };
+    let previous = session_origin();
     // `replorigin_session_setup` ereports if another backend holds the origin;
     // convert that to a Rust Err so flush soft-fails instead of aborting mid-prune.
     pgrx::PgTryBuilder::new(|| {
@@ -708,9 +740,7 @@ fn arm_named_flush_origin_pg15(
         Err(format!("replorigin_session_setup({origin_id}): {message}"))
     })
     .execute()?;
-    unsafe {
-        pgrx::pg_sys::replorigin_session_origin = origin_id;
-    }
+    set_session_origin(origin_id);
     FLUSH_ORIGIN_NEEDS_SESSION_RESET.with(|flag| flag.set(true));
     slot.set(Some(previous));
     Ok(())

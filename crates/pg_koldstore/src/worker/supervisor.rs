@@ -152,16 +152,35 @@ fn install_sigusr1_lifecycle_handler() {
             pgrx::pg_sys::SIGUSR1 as i32,
             Some(supervisor_sigusr1_handler),
         );
+        #[cfg(feature = "pg19")]
+        pgrx::pg_sys::pqsignal_be(
+            pgrx::pg_sys::SIGUSR1 as i32,
+            Some(supervisor_sigusr1_handler_pg19),
+        );
     }
 }
 
+#[cfg(not(feature = "pg19"))]
 unsafe extern "C-unwind" fn supervisor_sigusr1_handler(signal: std::os::raw::c_int) {
+    supervisor_sigusr1_pending();
+    unsafe { pgrx::pg_sys::procsignal_sigusr1_handler(signal) }
+}
+
+#[cfg(feature = "pg19")]
+unsafe extern "C-unwind" fn supervisor_sigusr1_handler_pg19(
+    signal: std::os::raw::c_int,
+    info: *const pgrx::pg_sys::pg_signal_info,
+) {
+    supervisor_sigusr1_pending();
+    unsafe { pgrx::pg_sys::procsignal_sigusr1_handler(signal, info) }
+}
+
+fn supervisor_sigusr1_pending() {
     CHILD_LIFECYCLE_PENDING.store(true, Ordering::Release);
     unsafe {
         if !pgrx::pg_sys::MyLatch.is_null() {
             pgrx::pg_sys::SetLatch(pgrx::pg_sys::MyLatch);
         }
-        pgrx::pg_sys::procsignal_sigusr1_handler(signal);
     }
 }
 

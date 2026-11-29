@@ -184,6 +184,14 @@ pub const fn flush_table_request(
 /// the outcome atomic: insert a new pending job or attach to the live one
 /// (and upgrade `force` when requested).
 ///
+/// The conflict target is only `jobs_one_active_flush_per_scope_idx`
+/// `(table_oid, scope_key)`. Active flush rows also match
+/// `jobs_one_active_table_work_idx` `(table_oid)`. PostgreSQL will not apply
+/// this `ON CONFLICT` action to that second index, so overlapping inserts
+/// raise a unique violation on it. `pg_koldstore` closes that race with
+/// `pg_advisory_xact_lock` before executing this statement; do not run the
+/// statement from a second backend without that lock.
+///
 /// Bind parameters:
 /// - `$1` table oid (`regclass::oid`)
 /// - `$2` scope key text (NULL → `''`)
@@ -243,7 +251,7 @@ RETURNING id
     })
 }
 
-/// Plans a fair page of due pending flush jobs for one-shot executors.
+/// Plans the first fair page of due pending flush jobs for one-shot executors.
 ///
 /// Bind `$1` = page size (`LIMIT`). Does not lock jobs rows; session table
 /// ownership serializes the subsequent claim.
@@ -256,6 +264,7 @@ pub fn plan_select_pending_flush_candidates() -> Result<SqlStatement, OpsError> 
         "select pending flush candidates",
         r#"
 SELECT table_oid::oid, COALESCE((payload->>'force')::boolean, false)
+     , available_at, updated_at, id
 FROM koldstore.jobs
 WHERE job_type = 'flush'
   AND status = 'pending'
@@ -264,6 +273,40 @@ ORDER BY available_at, updated_at, id
 LIMIT $1
 "#,
         [SqlParamType::BigInt],
+    )
+    .map_err(|error| OpsError::Sql(error.to_string()))
+}
+
+/// Plans the next fair page of due pending flush jobs after a stable queue key.
+///
+/// Bind `$1` = page size and `$2..$4` = the last seen
+/// `(available_at, updated_at, id)` key. Keyset paging avoids both a permanently
+/// blocked first page and the skipped rows that offset paging can cause while
+/// other executors claim jobs concurrently.
+///
+/// # Errors
+///
+/// Returns an error when SPI statement metadata cannot be prepared.
+pub fn plan_select_pending_flush_candidates_after() -> Result<SqlStatement, OpsError> {
+    SqlStatement::read_with_params(
+        "select pending flush candidates after cursor",
+        r#"
+SELECT table_oid::oid, COALESCE((payload->>'force')::boolean, false)
+     , available_at, updated_at, id
+FROM koldstore.jobs
+WHERE job_type = 'flush'
+  AND status = 'pending'
+  AND available_at <= clock_timestamp()
+  AND (available_at, updated_at, id) > ($2, $3, $4)
+ORDER BY available_at, updated_at, id
+LIMIT $1
+"#,
+        [
+            SqlParamType::BigInt,
+            SqlParamType::TimestampWithTimeZone,
+            SqlParamType::TimestampWithTimeZone,
+            SqlParamType::Uuid,
+        ],
     )
     .map_err(|error| OpsError::Sql(error.to_string()))
 }
@@ -389,6 +432,7 @@ pub fn sql_param_cast(param_index: usize, param_type: SqlParamType) -> String {
     let cast = match param_type {
         SqlParamType::BigInt => "bigint",
         SqlParamType::Integer => "integer",
+        SqlParamType::TimestampWithTimeZone => "timestamp with time zone",
         SqlParamType::Text => "text",
         SqlParamType::Jsonb => "jsonb",
         SqlParamType::Bytea => "bytea",
@@ -460,9 +504,7 @@ fn plan_mirror_flush_selection_inner(
 
     let mut where_clauses = vec!["mirror.\"seq\" <= $1::bigint".to_string()];
     let mut param_types = vec![SqlParamType::BigInt];
-    let limit_param;
-    let order_by;
-    if sort_by_order_key {
+    let (limit_param, order_by) = if sort_by_order_key {
         // $2 = first page; $3 = after order_key; $4.. = after PK; then after seq + limit.
         let after_order_key_param = 3_usize;
         let mut keyset_left = vec!["mirror.\"order_key\"".to_string()];
@@ -488,21 +530,19 @@ fn plan_mirror_flush_selection_inner(
             left = keyset_left.join(", "),
             right = keyset_right.join(", "),
         ));
-        limit_param = after_seq_param + 1;
         param_types.push(SqlParamType::BigInt);
         let mut order_parts = vec!["mirror.\"order_key\" ASC NULLS LAST".to_string()];
         for pk_column in &pk_columns {
             order_parts.push(format!("mirror.{pk_column} ASC"));
         }
         order_parts.push("mirror.\"seq\" ASC".to_string());
-        order_by = order_parts.join(", ");
+        (after_seq_param + 1, order_parts.join(", "))
     } else {
         where_clauses.push("mirror.\"seq\" > $2::bigint".to_string());
         param_types.push(SqlParamType::BigInt);
-        limit_param = 3_usize;
         param_types.push(SqlParamType::BigInt);
-        order_by = "mirror.\"seq\" ASC".to_string();
-    }
+        (3_usize, "mirror.\"seq\" ASC".to_string())
+    };
     if let Some(ops) = mirror_ops {
         if !ops.is_empty() {
             where_clauses

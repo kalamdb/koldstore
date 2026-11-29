@@ -118,7 +118,7 @@ pub fn install_interrupt_hook() {
 
 #[cfg(feature = "pg")]
 fn check_object_store_interrupts() {
-    pgrx::check_for_interrupts!();
+    pgrx::check_for_interrupts();
 }
 
 /// Returns how many ObjectStore clients are cached in this backend (tests).

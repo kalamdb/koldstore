@@ -17,10 +17,15 @@ on:
           - "16"
           - "17"
           - "18"
+          - "19"
 
 env:
   CARGO_TERM_COLOR: always
-  PGRX_VERSION: "0.19.1"
+  PGRX_VERSION: "0.20.1"
+  # rust-toolchain.toml is nightly for local Cranelift; CI must not follow it.
+  RUSTUP_TOOLCHAIN: "1.99.1"
+  # Ignore repo `.cargo/config.toml` `-Z threads=8` (nightly-only).
+  CARGO_ENCODED_RUSTFLAGS: ""
 
 # Needed so EnricoMi can publish check runs + PR comments from JUnit.
 permissions:
@@ -34,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
@@ -67,13 +72,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.pg_version != 'All' && format('[{0}]', inputs.pg_version) || '[15,16,17,18]') }}
+        pg: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.pg_version != 'All' && format('[{0}]', inputs.pg_version) || '[15,16,17,18,19]') }}
     env:
       PG_VER: ${{ matrix.pg }}
       PGRX_PG_CONFIG: /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
 
       - name: Install PostgreSQL ${{ matrix.pg }} development packages
@@ -142,7 +147,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.pg_version != 'All' && format('[{0}]', inputs.pg_version) || '[15,16,17,18]') }}
+        pg: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.pg_version != 'All' && format('[{0}]', inputs.pg_version) || '[15,16,17,18,19]') }}
     env:
       PG_VER: ${{ matrix.pg }}
       KOLDSTORE_E2E_PGVERSION: ${{ matrix.pg }}
@@ -155,7 +160,7 @@ jobs:
       PGRX_PG_CONFIG: /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -205,7 +210,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.pg_version != 'All' && format('[{0}]', inputs.pg_version) || '[15,16,17,18]') }}
+        pg: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.pg_version != 'All' && format('[{0}]', inputs.pg_version) || '[15,16,17,18,19]') }}
     env:
       PG_VER: ${{ matrix.pg }}
       KOLDSTORE_E2E_PGVERSION: ${{ matrix.pg }}
@@ -222,7 +227,9 @@ jobs:
       KOLDSTORE_EXAMPLE_TIMEOUT_SECS: "600"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -278,7 +285,7 @@ jobs:
       KOLDSTORE_STORAGE_WARMUP_ROWS: "0"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -472,7 +479,7 @@ jobs:
       PGRX_PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:

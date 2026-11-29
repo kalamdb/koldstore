@@ -96,7 +96,12 @@ fn create_logical_slot(slot: &str) {
 
     unsafe {
         pgrx::pg_sys::CheckSlotPermissions();
+        // `repack` is a PostgreSQL 19 argument. This slot is the logical
+        // apply slot, not a repack slot.
+        #[cfg(not(feature = "pg19"))]
         pgrx::pg_sys::CheckLogicalDecodingRequirements();
+        #[cfg(feature = "pg19")]
+        pgrx::pg_sys::CheckLogicalDecodingRequirements(false);
         // Ephemeral until initialization completes, so PostgreSQL removes a
         // partial slot automatically if the worker exits with an error.
         #[cfg(any(feature = "pg15", feature = "pg16"))]
@@ -115,9 +120,32 @@ fn create_logical_slot(slot: &str) {
             false,
             false,
         );
+        #[cfg(feature = "pg19")]
+        pgrx::pg_sys::ReplicationSlotCreate(
+            slot.as_ptr(),
+            true,
+            pgrx::pg_sys::ReplicationSlotPersistency::RS_EPHEMERAL,
+            false,
+            false,
+            false,
+            false,
+        );
+        #[cfg(not(feature = "pg19"))]
         let context = pgrx::pg_sys::CreateInitDecodingContext(
             plugin.as_ptr(),
             ptr::null_mut(),
+            false,
+            pgrx::pg_sys::InvalidXLogRecPtr.into(),
+            &mut reader,
+            None,
+            None,
+            None,
+        );
+        #[cfg(feature = "pg19")]
+        let context = pgrx::pg_sys::CreateInitDecodingContext(
+            plugin.as_ptr(),
+            ptr::null_mut(),
+            false,
             false,
             pgrx::pg_sys::InvalidXLogRecPtr.into(),
             &mut reader,

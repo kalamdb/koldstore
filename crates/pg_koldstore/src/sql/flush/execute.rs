@@ -68,6 +68,9 @@ pub(super) struct FlushPreparedContext {
     bloom_filter_columns: Vec<String>,
     max_rows_per_file: usize,
     target_file_size_bytes: Option<u64>,
+    parquet_row_group_size: usize,
+    parquet_data_page_row_count_limit: Option<usize>,
+    parquet_bloom_filter_false_positive_rate: Option<f64>,
 }
 
 /// Acquires the session table-job lock without waiting.
@@ -148,6 +151,20 @@ fn load_flush_prepared_context(
                 .ok_or_else(|| format!("target_file_size_mb {megabytes} is too large"))
         })
         .transpose()?;
+    let parquet_row_group_size = options
+        .parquet_row_group_size
+        .map(usize::try_from)
+        .transpose()
+        .map_err(|error| format!("parquet_row_group_size is too large: {error}"))?
+        .unwrap_or_else(|| koldstore_parquet::WriterOptions::default().row_group_size);
+    let parquet_data_page_row_count_limit = options
+        .parquet_data_page_row_count_limit
+        .map(usize::try_from)
+        .transpose()
+        .map_err(|error| format!("parquet_data_page_row_count_limit is too large: {error}"))?;
+    let parquet_bloom_filter_false_positive_rate = options
+        .parquet_bloom_filter_fpp
+        .map(koldstore_common::ParquetBloomFilterFpp::get);
     if let Some(cold) = cold_metadata.as_ref() {
         if !cold.stats_columns.is_empty() {
             // Start from catalog stats, then force PK + order column so Exact-PK
@@ -211,6 +228,9 @@ fn load_flush_prepared_context(
         bloom_filter_columns,
         max_rows_per_file,
         target_file_size_bytes,
+        parquet_row_group_size,
+        parquet_data_page_row_count_limit,
+        parquet_bloom_filter_false_positive_rate,
     })
 }
 
@@ -323,7 +343,9 @@ fn stream_write_flush_batches(
         fetch_batch_size: flush_mirror_fetch_limit(ctx.max_rows_per_file),
         target_file_size_bytes: ctx.target_file_size_bytes,
         compression: ctx.storage.compression.clone(),
-        row_group_size: koldstore_parquet::WriterOptions::default().row_group_size,
+        row_group_size: ctx.parquet_row_group_size,
+        data_page_row_count_limit: ctx.parquet_data_page_row_count_limit,
+        bloom_filter_false_positive_rate: ctx.parquet_bloom_filter_false_positive_rate,
         mirror_ops: selection.mirror_ops.clone(),
         sort_by_order_key: ctx.snapshot.segment_order_column_id.is_some(),
         order_key_column: ctx.snapshot.segment_order_column_id.and_then(|column_id| {
@@ -552,7 +574,7 @@ pub(super) fn finalize_flush(
     outcome: &TableFlushBatchOutcome,
     client: &koldstore_storage::ObjectStoreClient,
 ) -> Result<(), String> {
-    // One critical section under try-lock slot ownership: prelock catch-up,
+    // One critical section under slot-lock ownership: prelock catch-up,
     // manifest write, activate, source fence, prune. Encode/upload already
     // finished without the slot lock.
     with_slot_lock_retry(|| {
@@ -620,31 +642,49 @@ pub(super) fn finalize_flush(
     })
 }
 
-/// Tries the slot lock with bounded backoff; never blocks indefinitely.
+/// Polls the slot lock for up to [`SLOT_LOCK_WAIT`].
 ///
-/// Callers run finalize fence work while the lock is held. Nested apply uses
-/// [`apply_bounded_locked`] so we do not depend on re-entrant blocking lock.
+/// Callers run finalize fence work while the lock is held. The poll asks the
+/// WAL applier to skip new acquires, so a busy applier leaves a gap. A holder
+/// that keeps the lock returns the deadline error and leaves the transaction
+/// usable, so the flush job can be marked failed.
+///
+/// # Errors
+///
+/// Returns an error when the deadline passes or PostgreSQL cannot evaluate
+/// the lock. The deadline error is the job's `error_trace`.
 fn with_slot_lock_retry<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    use crate::mirror::lifecycle::try_lock_slot;
+    use crate::mirror::lifecycle::{try_lock_slot, SLOT_LOCK_WAIT};
 
     let database_oid = unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32();
-    // Bound wait so finalize never blocks forever on a stuck applier, but allow
-    // several seconds under parallel E2E / busy apply (former ~0.8s budget flaked).
-    const MAX_ATTEMPTS: u32 = 200;
+    let deadline = std::time::Instant::now() + SLOT_LOCK_WAIT;
     const SLEEP_MS: u64 = 50;
-    for attempt in 1..=MAX_ATTEMPTS {
-        crate::failpoints::hit_typed(crate::failpoints::FlushFailpoint::BeforeSlotLock)?;
-        if try_lock_slot(database_oid)? {
-            crate::failpoints::hit_typed(crate::failpoints::FlushFailpoint::AfterSlotLock)?;
-            return body();
+    struct ClearSlotWanted(u32);
+    impl Drop for ClearSlotWanted {
+        fn drop(&mut self) {
+            crate::worker::wake::set_slot_lock_wanted(self.0, false);
         }
-        if attempt == MAX_ATTEMPTS {
-            break;
-        }
-        pgrx::log!("koldstore flush: slot lock busy (attempt {attempt}/{MAX_ATTEMPTS}); retrying");
-        std::thread::sleep(std::time::Duration::from_millis(SLEEP_MS));
     }
-    Err("flush finalize could not acquire slot lock before deadline".to_string())
+    crate::failpoints::hit_typed(crate::failpoints::FlushFailpoint::BeforeSlotLock)?;
+    crate::worker::wake::set_slot_lock_wanted(database_oid, true);
+    let _clear = ClearSlotWanted(database_oid);
+    let acquired = loop {
+        if try_lock_slot(database_oid)? {
+            break true;
+        }
+        if std::time::Instant::now() >= deadline {
+            break false;
+        }
+        pgrx::log!("koldstore flush: slot lock busy; retrying");
+        std::thread::sleep(std::time::Duration::from_millis(SLEEP_MS));
+        pgrx::check_for_interrupts();
+    };
+    drop(_clear);
+    if !acquired {
+        return Err("flush finalize could not acquire slot lock before deadline".to_string());
+    }
+    crate::failpoints::hit_typed(crate::failpoints::FlushFailpoint::AfterSlotLock)?;
+    body()
 }
 
 /// Drops flush-scoped caches and requests allocator page release.
@@ -1021,7 +1061,7 @@ fn flush_already_in_progress_message(table_oid: pgrx::pg_sys::Oid) -> String {
 /// Runs flush while already holding the session table-job lock (executor / inline).
 ///
 /// Does **not** hold the slot/apply lock during Parquet encode or object upload.
-/// Slot lock is acquired only inside finalize fence paths via try-lock + retry.
+/// Slot lock is acquired only inside finalize fence paths, waiting on the queue.
 ///
 /// Uses [`FlushCommitStyle::Nested`]: claim + work stay in the caller's
 /// transaction (required for `#[pg_test]` / inline mode).

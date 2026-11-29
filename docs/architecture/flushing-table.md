@@ -56,10 +56,24 @@ background WAL applier keeps writing `__cl` while that work runs, so
 `changes_since` can stay near real-time for new commits on other (and the same)
 tables.
 
-The slot/apply lock is acquired only inside finalize via try-lock + bounded
-retry (`with_slot_lock_retry`): pre-lock catch-up, then the prune fence. That
-short exclusive window is required so prune cannot race concurrent apply on the
-same mirror keys. See [mirror-capture.md](mirror-capture.md) and
+The slot/apply lock is acquired only inside finalize by polling a try-lock
+(`with_slot_lock_retry`, ~10s). While that poll runs, finalize sets a shared
+flag and the WAL applier skips new slot acquires, so the poll can win a gap.
+A holder that keeps the lock (another flush parked after acquiring it) makes
+the poll fail the job with the deadline error. The statement stays usable.
+The lock serializes **mirror apply vs flush prune**, not heap DML: user
+`INSERT`/`UPDATE`/`DELETE`/`SELECT` on the source table do not take it. Encode
+and object upload hold neither the slot lock nor a table lock, so concurrent
+sessions keep committing under MVCC.
+
+Once finalize holds the slot lock, the applier's try-lock fails and it yields
+instead of blocking heap-unrelated apply behind a re-taken lock. Per-tick GUC
+budgets are unchanged (`0` = drain the current fence in one apply transaction).
+
+The only source-table lock on the flush path is a **short** `SHARE ROW
+EXCLUSIVE` during the prune fence after Parquet is already durable — in-flight
+writers finish, new writers wait for that fence, ordinary `SELECT` continues.
+See [mirror-capture.md](mirror-capture.md) and
 [async-flush-prune-race](../cases/async-flush-prune-race.md).
 
 Manual vs automatic: `auto_flush => false` disables scheduler-driven enqueue;
@@ -71,7 +85,7 @@ See [operations/scheduling.md](../operations/scheduling.md).
 
 After manifest publish and before `prune_flushed_hot_rows`:
 
-1. Acquire the apply/slot lock (try-lock with bounded retry)
+1. Acquire the apply/slot lock (try-lock poll, applier yields while the poll runs)
 2. Bounded pre-lock catch-up so target-table sequences sit above `max_seq`
 3. `LOCK TABLE ONLY … IN SHARE ROW EXCLUSIVE MODE` (local `lock_timeout`)
 4. Capture durable WAL upper bound and run the prune fence apply
@@ -194,7 +208,7 @@ If `selection.stats.row_count == 0`:
 ```sql
 SELECT <app cols from hot/mirror join>,
        mirror."seq", mirror."op", (mirror."op" = 3) AS deleted
-FROM koldstore.{table}__cl AS mirror
+FROM koldstore.<schema>_<table>__cl AS mirror
 LEFT JOIN ONLY {schema}.{table} AS hot ON <pk join>
 WHERE mirror."seq" <= $1          -- max_seq cutoff
   AND mirror."seq" > $2           -- keyset lower bound
@@ -329,7 +343,7 @@ not JSON cleanup**. Runs only after pending segments are activated.
 
 ```sql
 WITH removed_mirror AS (
-  DELETE FROM koldstore.{table}__cl AS mirror
+  DELETE FROM koldstore.<schema>_<table>__cl AS mirror
   WHERE mirror."seq" <= $1 [AND mirror."op" = …]
   RETURNING <pk cols>, seq, op
 ),

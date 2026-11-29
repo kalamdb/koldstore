@@ -44,11 +44,11 @@ default-members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.11-preview.0"
+version = "0.1.12-preview.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/kalamdb/koldstore"
-rust-version = "1.96"
+rust-version = "1.99.1"
 
 [workspace.dependencies]
 koldstore-common = { path = "crates/koldstore-common" }
@@ -66,37 +66,37 @@ koldstore-supervisor = { path = "crates/koldstore-supervisor" }
 koldstore-flush = { path = "crates/koldstore-flush" }
 koldstore-migrate = { path = "crates/koldstore-migrate" }
 
-anyhow = "1.0.104"
-arrow-array = { version = "59.2.0", default-features = false }
-arrow-schema = { version = "59.2.0", default-features = false }
-bytes = "1.12.1"
+anyhow = "1.0.105"
+arrow-array = { version = "60.2.0", default-features = false }
+arrow-schema = { version = "60.2.0", default-features = false }
+bytes = "1.12.2"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
-futures-util = "0.3.33"
+futures-util = "0.3.34"
 hex = "0.4.3"
 # Backend features (`fs`, and optionally cloud via `koldstore-storage`'s
 # `s3`/`gcs`/`azure` features: *-base + rustls-no-provider/ring) stay out of
 # crates that only need the `ObjectStore` trait.
-object_store = { version = "0.14.1", default-features = false }
-pgrx = { version = "0.19.2", default-features = false }
-pgrx-bench = { version = "0.19.2", default-features = false }
-pgrx-tests = { version = "0.19.2", default-features = false }
-parquet = { version = "59.2.0", default-features = false, features = ["arrow", "async", "zstd", "snap"] }
+object_store = { version = "0.14.2", default-features = false }
+pgrx = { version = "0.20.1", default-features = false }
+pgrx-bench = { version = "0.20.1", default-features = false }
+pgrx-tests = { version = "0.20.1", default-features = false }
+parquet = { version = "60.2.0", default-features = false, features = ["arrow", "async", "zstd", "snap"] }
 # Shared with object_store's HTTP transport. `rustls-no-provider` + ring keeps
 # aws-lc and OpenSSL out of the extension (OpenSSL conflicts with PostgreSQL).
-reqwest = { version = "0.13.4", default-features = false, features = ["rustls-no-provider", "stream"] }
-rustls = { version = "0.23.43", default-features = false, features = ["ring", "std", "tls12"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-sha2 = "0.11.0"
+serde_json = "1.0.154"
+sha2 = "0.11.2"
 storekey = { version = "=0.11.0", default-features = false, features = ["uuid"] }
 tempfile = "3.27.0"
-thiserror = "2.0.19"
+thiserror = "2.0.21"
 # Shared runtime features for library crates. Test binaries add `macros`;
 # benchmarks add `process` where `tokio::process` is used.
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time"] }
 tokio-postgres = "0.7.18"
 tracing = "0.1.44"
-uuid = { version = "1.24.0", features = ["v4", "serde"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -106,6 +106,16 @@ correctness = "deny"
 suspicious = "warn"
 complexity = "warn"
 perf = "warn"
+
+# Faster debug builds: panic backtraces keep file/line info without full DWARF.
+# Nightly uses `-Z threads=8` via `.cargo/config.toml`. Optional Cranelift:
+# `CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift` (not committed; stable Cargo
+# rejects that unstable profile key, and CI pins rustc 1.99.1).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
 
 [profile.release]
 opt-level = 3

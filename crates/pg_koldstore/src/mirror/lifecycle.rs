@@ -276,12 +276,15 @@ fn validate_slot(slot: &str) -> Result<(), String> {
 ///
 /// Transaction-scoped advisory lock. Flush must not hold this during Parquet
 /// encode/upload — only during claim-time watermark reads (optional) and the
-/// finalize fence. Prefer [`try_lock_slot`] from flush finalize paths.
+/// finalize fence. Finalize polls [`try_lock_slot`] and asks the WAL applier
+/// to skip new acquires while it waits. A holder that keeps the lock (a parked
+/// flush) makes that poll fail with the deadline error instead of aborting
+/// the statement.
 pub(crate) fn lock_slot(database_oid: u32) -> Result<(), String> {
     lock_database(APPLY_LOCK_NAMESPACE, database_oid)
 }
 
-/// Non-blocking variant of [`lock_slot`] for fail-fast flush finalize.
+/// Non-blocking variant of [`lock_slot`].
 ///
 /// Returns `true` when this transaction now holds the lock (including when the
 /// same backend already held it). Returns `false` when another backend holds it.
@@ -292,6 +295,9 @@ pub(crate) fn lock_slot(database_oid: u32) -> Result<(), String> {
 pub(crate) fn try_lock_slot(database_oid: u32) -> Result<bool, String> {
     try_lock_database(APPLY_LOCK_NAMESPACE, database_oid)
 }
+
+/// How long flush finalize polls [`try_lock_slot`] before failing the job.
+pub(crate) const SLOT_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Poll interval while waiting for another backend to release the logical slot.
 const SLOT_INACTIVE_POLL: Duration = Duration::from_millis(10);
@@ -341,7 +347,7 @@ pub(super) fn wait_until_slot_inactive(slot: &str) -> Result<(), String> {
                 }
                 std::thread::sleep(SLOT_INACTIVE_POLL);
                 // Allow CANCEL / postmaster death between polls.
-                pgrx::check_for_interrupts!();
+                pgrx::check_for_interrupts();
             }
         }
     }
@@ -378,13 +384,16 @@ impl Drop for WalServiceDisableGuard {
     }
 }
 
-/// Stops the current database WAL applier so disable cannot deadlock on [`lock_slot`].
+/// Stops the current database WAL applier so callers can take [`lock_slot`] safely.
 ///
 /// The applier may hold the apply lock inside a peek that waits for concurrent
 /// XIDs — including this backend's open transaction (common under `#[pg_test]`).
 /// Terminate by `backend_type` (not only `active_pid`) so a worker blocked
 /// before acquiring the slot is also cleared.
-fn stop_async_mirror_applier(database_oid: u32, slot: &str) -> Result<(), String> {
+///
+/// Used by disable/teardown and by `#[pg_test]` fixtures that manage a populated
+/// table in the same uncommitted transaction that wrote the seed rows.
+pub(crate) fn stop_async_mirror_applier(database_oid: u32, slot: &str) -> Result<(), String> {
     let worker_type = koldstore_wal_mirror::wal_applier_worker_type(database_oid);
     // Always return a row: an empty SELECT through Spi::run_with_args errors with
     // "SpiTupleTable positioned before the start or after the end" when no WAL
@@ -451,7 +460,7 @@ fn stop_async_mirror_applier(database_oid: u32, slot: &str) -> Result<(), String
             }
         }
         std::thread::sleep(SLOT_INACTIVE_POLL);
-        pgrx::check_for_interrupts!();
+        pgrx::check_for_interrupts();
     }
 }
 

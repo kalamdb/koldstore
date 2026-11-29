@@ -34,6 +34,11 @@ pub(crate) fn enqueue_or_lookup_flush_job(
 ) -> crate::error::PgResult<pgrx::Uuid> {
     use pgrx::datum::DatumWithOid;
 
+    // Hold through commit so a concurrent insert waits until this row is visible
+    // to `ON CONFLICT`. See `lock_table_job_enqueue`.
+    crate::sql::job_lock::lock_table_job_enqueue(table_oid)
+        .map_err(crate::error::PgAdapterError::from_display)?;
+
     let table_name = crate::catalog::resolve::qualified_relation_name(table_oid)?;
     let table_name =
         TableName::parse(&table_name).map_err(crate::error::PgAdapterError::from_display)?;
@@ -228,6 +233,13 @@ pub(super) fn ensure_flush_job(
     force: bool,
 ) -> crate::error::PgResult<(uuid::Uuid, bool)> {
     use pgrx::datum::DatumWithOid;
+
+    // Same critical section as `enqueue_or_lookup_flush_job`. The session
+    // table-job lock does not cover queue-mode enqueue, which releases that
+    // lock before insert. This xact lock does, and it is re-entrant when
+    // enqueue and claim run in one transaction.
+    crate::sql::job_lock::lock_table_job_enqueue(table_oid)
+        .map_err(crate::error::PgAdapterError::from_display)?;
 
     // The caller owns the session table-job lock. A `running` row therefore has
     // no live executor owner and may be returned to pending. The overwhelmingly

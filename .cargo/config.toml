@@ -1,0 +1,12 @@
+# Faster local `cargo build` on nightly:
+# - Parallel rustc frontend (`-Z threads=8`)
+#
+# rust-toolchain.toml selects nightly so these flags are valid for `cargo`.
+# Do not put `profile.dev.codegen-backend` here: Cargo 1.99.1 rejects that
+# unstable key, and CI/Docker pin rustc 1.99.1 via `RUSTUP_TOOLCHAIN`.
+# Optional local Cranelift (nightly only):
+#   export CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift
+# CI and Docker set `CARGO_ENCODED_RUSTFLAGS` empty so stable rustc never
+# receives `-Z`.
+[build]
+rustflags = ["-Z", "threads=8"]

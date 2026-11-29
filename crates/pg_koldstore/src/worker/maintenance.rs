@@ -178,9 +178,20 @@ fn attach_signal_handlers() {
         pgrx::pg_sys::pqsignal(pgrx::pg_sys::SIGTERM as i32, Some(maintenance_sigterm));
         #[cfg(feature = "pg18")]
         pgrx::pg_sys::pqsignal_be(pgrx::pg_sys::SIGTERM as i32, Some(maintenance_sigterm));
+        #[cfg(feature = "pg19")]
+        pgrx::pg_sys::pqsignal_be(pgrx::pg_sys::SIGTERM as i32, Some(maintenance_sigterm_pg19));
     }
 }
 
+#[cfg(not(feature = "pg19"))]
 unsafe extern "C-unwind" fn maintenance_sigterm(signal: std::os::raw::c_int) {
     unsafe { pgrx::pg_sys::die(signal) }
+}
+
+#[cfg(feature = "pg19")]
+unsafe extern "C-unwind" fn maintenance_sigterm_pg19(
+    signal: std::os::raw::c_int,
+    info: *const pgrx::pg_sys::pg_signal_info,
+) {
+    unsafe { pgrx::pg_sys::die(signal, info) }
 }

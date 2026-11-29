@@ -13,14 +13,17 @@ use koldstore_wal_mirror::{
     wal_applier_worker_type, WalApplierRegistry, WalApplierSnapshot, WAL_APPLIER_REGISTRY_CAPACITY,
 };
 use pgrx::bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags};
-use pgrx::{pg_guard, pg_shmem_init, pg_sys, AssertPGRXSharedMemory, PgAtomic};
+use pgrx::{pg_shmem_init, pg_sys, AssertPGRXSharedMemory, PgAtomic};
 
-use crate::mirror::apply::{apply_bounded, capture_durable_wal_fence, BoundedApplyRequest};
+use crate::mirror::apply::{apply_bounded_locked, capture_durable_wal_fence, BoundedApplyRequest};
+use crate::mirror::lifecycle::try_lock_slot;
 
 const WAL_APPLIER_FUNCTION: &str = "koldstore_wal_applier_main";
 const WAL_APPLIER_WATCHDOG: Duration = Duration::from_secs(30);
 const APPLY_RETRY_MIN: Duration = Duration::from_millis(100);
 const APPLY_RETRY_MAX: Duration = Duration::from_secs(5);
+/// Pause when flush finalize holds the slot lock so try-lock waiters can run.
+const APPLIER_LOCK_YIELD: Duration = Duration::from_millis(10);
 
 type SharedWalApplierRegistry =
     AssertPGRXSharedMemory<WalApplierRegistry<WAL_APPLIER_REGISTRY_CAPACITY>>;
@@ -277,20 +280,49 @@ fn process_sighup() {
 /// worker performs XLogFlush, not the application backend.
 fn drain_wal_through_fixed_fence() -> Result<(), String> {
     let fence = capture_durable_wal_fence()?;
+    let database_oid = unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32();
     loop {
+        if super::wake::slot_lock_wanted(database_oid) {
+            // Finalize is polling. Stay out of the slot lock so its try-lock
+            // can succeed; a parked holder keeps the lock and finalize times out.
+            if !wait_until(Instant::now() + APPLIER_LOCK_YIELD) {
+                return Err("WAL applier stopping while slot lock is held".to_string());
+            }
+            continue;
+        }
         let decoding_log_guard = DecodingLogGuard::suppress_routine_log_messages();
         let outcome = super::txn::run_recoverable("WAL applier", || {
+            if !try_lock_slot(database_oid)? {
+                return Ok(None);
+            }
             let mut request = BoundedApplyRequest::available();
             request.upper_bound = Some(fence);
             request.advance_slot_on_empty = true;
-            apply_bounded(request)
+            apply_bounded_locked(request).map(Some)
         });
         drop(decoding_log_guard);
         let outcome = outcome?;
+        let Some(outcome) = outcome else {
+            // Flush finalize holds the slot lock (not a heap lock). Yield so
+            // prune can finish; do not mark this generation processed.
+            if !wait_until(Instant::now() + APPLIER_LOCK_YIELD) {
+                return Err("WAL applier stopping while slot lock is held".to_string());
+            }
+            continue;
+        };
         crate::observability::record_async_apply_tick(outcome.row_changes, 0);
-        if !outcome.budget_exhausted {
+        if outcome.budget_exhausted {
+            continue;
+        }
+        if outcome.row_changes == 0 {
             return Ok(());
         }
+        // The apply transaction just committed `applied_lsn`, but advancing a
+        // logical slot before that commit would risk acknowledging mirror work
+        // that can still roll back (and SPI from XACT_EVENT_COMMIT is unsafe).
+        // Run one immediate empty pass so the durable checkpoint is
+        // acknowledged now instead of waiting for the 30-second recovery
+        // watchdog (or an unrelated future commit).
     }
 }
 
@@ -317,8 +349,20 @@ struct DecodingLogGuard {
 impl DecodingLogGuard {
     fn suppress_routine_log_messages() -> Self {
         unsafe {
+            #[cfg(not(feature = "pg19"))]
             let previous = pg_sys::log_min_messages;
-            pg_sys::log_min_messages = pg_sys::FATAL as std::os::raw::c_int;
+            #[cfg(not(feature = "pg19"))]
+            {
+                pg_sys::log_min_messages = pg_sys::FATAL as std::os::raw::c_int;
+            }
+            // PostgreSQL 19 stores one threshold per backend type. The binding is
+            // an incomplete array, so index it through a raw pointer.
+            #[cfg(feature = "pg19")]
+            let previous = *log_min_messages_slot();
+            #[cfg(feature = "pg19")]
+            {
+                *log_min_messages_slot() = pg_sys::FATAL as std::os::raw::c_int;
+            }
             Self { previous }
         }
     }
@@ -327,8 +371,25 @@ impl DecodingLogGuard {
 impl Drop for DecodingLogGuard {
     fn drop(&mut self) {
         unsafe {
-            pg_sys::log_min_messages = self.previous;
+            #[cfg(not(feature = "pg19"))]
+            {
+                pg_sys::log_min_messages = self.previous;
+            }
+            #[cfg(feature = "pg19")]
+            {
+                *log_min_messages_slot() = self.previous;
+            }
         }
+    }
+}
+
+/// Slot of `log_min_messages` for this process's backend type.
+#[cfg(feature = "pg19")]
+unsafe fn log_min_messages_slot() -> *mut std::os::raw::c_int {
+    unsafe {
+        std::ptr::addr_of_mut!(pg_sys::log_min_messages)
+            .cast::<std::os::raw::c_int>()
+            .add(pg_sys::MyBackendType as usize)
     }
 }
 
@@ -339,10 +400,12 @@ fn attach_signal_handlers() {
         pg_sys::pqsignal(pg_sys::SIGTERM as i32, Some(wal_applier_sigterm));
         #[cfg(feature = "pg18")]
         pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(wal_applier_sigterm));
+        #[cfg(feature = "pg19")]
+        pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(wal_applier_sigterm_pg19));
     }
 }
 
-unsafe extern "C-unwind" fn wal_applier_sigterm(signal: std::os::raw::c_int) {
+fn note_wal_applier_stopped() {
     // `die()` / `proc_exit` can skip Rust destructors. Clear the shared PID
     // before exiting so the supervisor does not treat this process as live.
     // Avoid non-signal-safe work here; PostgreSQL still delivers the child
@@ -354,7 +417,21 @@ unsafe extern "C-unwind" fn wal_applier_sigterm(signal: std::os::raw::c_int) {
             .stopped(database_oid, unsafe { pg_sys::MyProcPid });
         CURRENT_WAL_APPLIER_DATABASE_OID.store(0, Ordering::Release);
     }
+}
+
+#[cfg(not(feature = "pg19"))]
+unsafe extern "C-unwind" fn wal_applier_sigterm(signal: std::os::raw::c_int) {
+    note_wal_applier_stopped();
     unsafe { pg_sys::die(signal) }
+}
+
+#[cfg(feature = "pg19")]
+unsafe extern "C-unwind" fn wal_applier_sigterm_pg19(
+    signal: std::os::raw::c_int,
+    info: *const pg_sys::pg_signal_info,
+) {
+    note_wal_applier_stopped();
+    unsafe { pg_sys::die(signal, info) }
 }
 
 fn set_background_worker_latch(pid: i32, database_oid: u32) -> bool {

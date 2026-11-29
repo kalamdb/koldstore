@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 thread_local! {
-    /// Optional cooperative cancel hook (e.g. `pgrx::check_for_interrupts!`).
+    /// Optional cooperative cancel hook (e.g. `pgrx::check_for_interrupts`).
     static INTERRUPT_HOOK: Cell<Option<fn()>> = const { Cell::new(None) };
 }
 

@@ -14,6 +14,21 @@ defaults match CI (`2000` / `10000` rows).
 
 ## Local Build
 
+Debug builds use `debug = "line-tables-only"` (file/line backtraces, no full
+DWARF). The repo `rust-toolchain.toml` is nightly so `.cargo/config.toml` can
+use `-Z threads=8` for the parallel frontend. Optional Cranelift for local
+`profile.dev` (nightly only; not committed, because Cargo 1.99.1 rejects that
+unstable profile key):
+
+```bash
+export CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift
+```
+
+Release / `release-pg` profiles stay on LLVM. CI and the `rust:1.99.1` Docker
+image set `RUSTUP_TOOLCHAIN=1.99.1` (so they ignore the nightly
+`rust-toolchain.toml`) and clear `CARGO_ENCODED_RUSTFLAGS` so those jobs never
+pass `-Z` to stable rustc.
+
 ```bash
 cargo fmt --all
 cargo check --workspace --all-targets --no-default-features
@@ -107,18 +122,19 @@ integrity).
 Weekly long tests: `.github/workflows/weekly-long-tests.yml` (full crash
 matrix, toxiproxy, soak, longer SQLsmith — suites PR CI skips). Scheduled
 runs use PostgreSQL 16; manual `workflow_dispatch` exposes checkboxes to
-multi-select PostgreSQL 15–18.
+multi-select PostgreSQL 15–19.
 Weekly HammerDB: `.github/workflows/weekly-hammerdb.yml`.
 External-tool layout: `docs/plans/2026-07-21-testing-gaps-external-tools.md`.
 Script layout: `scripts/README.md` (everyday runners at top level; readiness/CI/build in subfolders).
 
 PR / main CI: `.github/workflows/ci.yml` runs fmt/clippy/unit and
-`cargo pgrx test` across PostgreSQL 15–18. E2E covers PostgreSQL 15–18 with
+`cargo pgrx test` across PostgreSQL 15–19. E2E covers PostgreSQL 15–19 with
 WAL-only capture. Examples, storage comparison, and SQL regression retain
 their PostgreSQL matrix. Manual workflow runs expose a PostgreSQL dropdown
-(`All`, 15, 16, 17, or 18).
+(`All`, 15, 16, 17, 18, or 19). Pull requests also build release packages for
+every supported major.
 
-The extension crate is structured so pure Rust tests compile without a local PostgreSQL install. PostgreSQL-specific pgrx builds use the `pg15`, `pg16`, `pg17`, or `pg18` feature when `cargo pgrx` is configured.
+The extension crate is structured so pure Rust tests compile without a local PostgreSQL install. PostgreSQL-specific pgrx builds use the `pg15`, `pg16`, `pg17`, `pg18`, or `pg19` feature when `cargo pgrx` is configured.
 
 ## pgrx Setup
 
@@ -138,7 +154,7 @@ The SQL extension name is `koldstore`; public SQL lives in the `koldstore` schem
 scripts/run-pgrx-matrix.sh
 ```
 
-The matrix runner executes non-E2E workspace tests once, then loops over PostgreSQL 15, 16, 17, and 18 for pgrx feature clippy, extension install, and E2E checks. Use `scripts/run-pgrx-matrix.sh --download-missing` to let cargo-pgrx download missing PostgreSQL versions. On local machines without ICU development packages, add `--without-icu` for downloaded PostgreSQL builds.
+The matrix runner executes non-E2E workspace tests once, then loops over PostgreSQL 15, 16, 17, 18, and 19 for pgrx feature clippy, extension install, and E2E checks. Use `scripts/run-pgrx-matrix.sh --download-missing` to let cargo-pgrx download missing PostgreSQL versions. On local machines without ICU development packages, add `--without-icu` for downloaded PostgreSQL builds.
 
 For a single version, use `scripts/run-pg-e2e.sh 18`; use `scripts/run-pgrx-matrix.sh --pg-versions 18` for the version matrix. After the E2E runner prepares the worker-database pool and installs the extension, it executes the E2E crate with `KOLDSTORE_E2E_DB_POOL=1`. Override parallelism with `KOLDSTORE_E2E_THREADS=8`. Set `KOLDSTORE_E2E_SOAK=1` (optional `KOLDSTORE_E2E_SOAK_SECONDS`, default 45) to run the longer mixed-load soak; without it the soak fixture still runs for a few seconds.
 
@@ -180,17 +196,20 @@ the Release workflow after setting `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`
 `docker/image-description.txt` after a successful push.
 
 ```bash
-docker pull ghcr.io/kalamdb/pg-koldstore:latest
+docker pull ghcr.io/kalamdb/pg-koldstore:latest   # PostgreSQL 18
 docker run --rm -e POSTGRES_PASSWORD=postgres -p 5432:5432 ghcr.io/kalamdb/pg-koldstore:latest
 # or: docker pull jamals86/pg-koldstore:latest
-# psql postgres://postgres:postgres@127.0.0.1:5432/koldstore
+# PostgreSQL 16: jamals86/pg-koldstore:pg16  /  :<version>-pg16
+# psql postgres://postgres:postgres@127.0.0.1:5432/koldstoredb
 # koldstore is created on first boot; built-in auto-flush handles hot_row_limit
 # pg_cron is optional if you want to schedule manual flush_table yourself
 ```
 
 Local source builds still use `docker/run.sh` / `docker/Dockerfile` (compiles the
-extension). The release image uses `docker/Dockerfile.release` and
-`docker/test-release-image.sh`. Docker Hub overview content lives in
+extension). The release image uses `docker/Dockerfile.release` (default
+`PG_MAJOR=18`) and `docker/test-release-image.sh`. Release CI publishes PG18
+(amd64+arm64, `:latest`) and PG16 (amd64); PG17 (amd64) is opt-in via
+`docker_push_pg17`. Docker Hub overview content lives in
 `docker/image-description.txt` and is synced by the Release workflow — not from
 the project `README.md`.
 
@@ -228,7 +247,8 @@ tests/memory/run_memory_checks.sh
 
 Runs probe unit tests, then the deep E2E leak gates in
 `tests/e2e/suite/memory_leak.rs` (flush + hot DML + merge-scan SELECT loops;
-MinIO parquet reads when `KOLDSTORE_MINIO=1`). Also prints a plain-Postgres vs
+MinIO parquet reads when `KOLDSTORE_MINIO=1`), peak-spike gates, and
+per-process WAL/flush footprint gates. Also prints a plain-Postgres vs
 koldstore comparison table (idle / DML / hot-only / flush / hot+cold) with
 context+RSS before/after/Δ/spike columns. Snapshots use
 `pg_backend_memory_contexts` plus process RSS. Set

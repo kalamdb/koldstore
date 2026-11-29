@@ -45,6 +45,10 @@ koldstore supervisor                         persistent, one per cluster
 └── koldstore flush executor <database oid>  bounded ephemeral pool
 ```
 
+Each line is a postmaster-forked PostgreSQL backend (own PID), not a thread.
+Lifetimes, dispatch, and the 30-second intervals are in
+[jobs and scheduler — Process lifecycle](jobs-and-scheduler.md#process-lifecycle).
+
 WAL application is a latency-sensitive service. Scheduled maintenance, policy
 reconciliation, Parquet encoding, and object-store I/O are jobs and remain
 outside the always-on applier.
@@ -108,6 +112,14 @@ insert-missing fallback. A batch, its row-counter delta, policy hints, and its
 durable `applied_lsn` checkpoint commit together. The slot advances to a
 checkpoint only on a later pass, making replay after a crash safe.
 
+Each apply tick holds the database slot lock only for that transaction. That
+lock is not a heap lock: application DML on the source table does not take it.
+The applier try-locks and yields when flush finalize holds the slot lock.
+While finalize is still polling, it sets a shared flag and the applier skips
+new acquires so that poll can win a gap. A flush that already holds the lock
+does not look at the flag, so the other flush hits the deadline and records
+a job error.
+
 Sequence allocation is always above the durable high watermark and any flush
 prune floor. This prevents a post-restart or concurrent flush apply from
 reusing a sequence range that was already published to cold storage.
@@ -155,7 +167,8 @@ requirement so a surviving slot is never abandoned.
   there only after WAL apply has written `__cl`.
 - Call `wait_for_async_mirror()` before a read that requires an exact catch-up
   boundary. Background apply is normally latch-driven and sub-second; the fence
-  is the strong consistency API.
+  covers committed WAL through a captured boundary. It cannot observe the
+  caller's uncommitted changes or advance a snapshot acquired before the call.
 - Automatic flush is optional (`auto_flush`). Latency-sensitive change-feed
   consumers often manage tables with `auto_flush => false` and call
   `flush_table` deliberately so finalize windows are predictable. Auto-flush

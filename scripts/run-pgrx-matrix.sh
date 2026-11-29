@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-PGRX_VERSION="${PGRX_VERSION:-0.19.1}"
-PG_VERSIONS="${PG_VERSIONS:-15,16,17,18}"
+PGRX_VERSION="${PGRX_VERSION:-0.20.1}"
+PG_VERSIONS="${PG_VERSIONS:-15,16,17,18,19}"
 DOWNLOAD_MISSING=0
 SKIP_UNIT=0
 SKIP_CLIPPY=0
@@ -21,7 +21,7 @@ Usage:
   scripts/run-pgrx-matrix.sh [options]
 
 Options:
-  --pg-versions LIST   Comma-separated PostgreSQL majors (default: 15,16,17,18)
+  --pg-versions LIST   Comma-separated PostgreSQL majors (default: 15,16,17,18,19)
   --download-missing   Let cargo-pgrx download a missing PostgreSQL version
   --skip-unit          Skip non-E2E workspace tests
   --skip-clippy        Skip pg_koldstore pgrx feature clippy checks
