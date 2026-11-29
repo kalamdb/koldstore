@@ -153,7 +153,21 @@ pub(crate) fn fill_supervisor_snapshots(out: &mut Vec<DatabaseWorkSnapshot>) {
     SUPERVISOR_REGISTRY.get().snapshots_into(out);
 }
 
+/// Tells the WAL applier to skip new slot acquires while finalize polls.
+pub(crate) fn set_slot_lock_wanted(database_oid: u32, wanted: bool) {
+    SUPERVISOR_REGISTRY
+        .get()
+        .set_slot_lock_wanted(database_oid, wanted);
+}
+
 #[must_use]
+pub(crate) fn slot_lock_wanted(database_oid: u32) -> bool {
+    SUPERVISOR_REGISTRY
+        .get()
+        .snapshot(database_oid)
+        .is_some_and(|state| state.event_flags & koldstore_supervisor::EVENT_SLOT_LOCK_WANTED != 0)
+}
+
 pub(crate) fn supervisor_snapshot(database_oid: u32) -> Option<DatabaseWorkSnapshot> {
     SUPERVISOR_REGISTRY.get().snapshot(database_oid)
 }

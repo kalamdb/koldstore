@@ -642,24 +642,47 @@ pub(super) fn finalize_flush(
     })
 }
 
-/// Waits on the slot-lock queue for up to [`SLOT_LOCK_WAIT`].
+/// Polls the slot lock for up to [`SLOT_LOCK_WAIT`].
 ///
-/// Callers run finalize fence work while the lock is held. A try-lock poll
-/// never joins the queue, so a busy WAL applier reacquires the lock on every
-/// tick and the waiter misses the deadline. Waiting lets the applier's commit
-/// grant the lock here; the applier's next try-lock then fails and it yields.
+/// Callers run finalize fence work while the lock is held. The poll asks the
+/// WAL applier to skip new acquires, so a busy applier leaves a gap. A holder
+/// that keeps the lock returns the deadline error and leaves the transaction
+/// usable, so the flush job can be marked failed.
 ///
 /// # Errors
 ///
-/// Returns an error when PostgreSQL cannot evaluate the lock. A `lock_timeout`
-/// while waiting aborts the transaction with `lock_not_available`; queue
-/// executors record that as the job error.
+/// Returns an error when the deadline passes or PostgreSQL cannot evaluate
+/// the lock. The deadline error is the job's `error_trace`.
 fn with_slot_lock_retry<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    use crate::mirror::lifecycle::{lock_slot_within, SLOT_LOCK_WAIT};
+    use crate::mirror::lifecycle::{try_lock_slot, SLOT_LOCK_WAIT};
 
     let database_oid = unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32();
+    let deadline = std::time::Instant::now() + SLOT_LOCK_WAIT;
+    const SLEEP_MS: u64 = 50;
+    struct ClearSlotWanted(u32);
+    impl Drop for ClearSlotWanted {
+        fn drop(&mut self) {
+            crate::worker::wake::set_slot_lock_wanted(self.0, false);
+        }
+    }
     crate::failpoints::hit_typed(crate::failpoints::FlushFailpoint::BeforeSlotLock)?;
-    lock_slot_within(database_oid, SLOT_LOCK_WAIT)?;
+    crate::worker::wake::set_slot_lock_wanted(database_oid, true);
+    let _clear = ClearSlotWanted(database_oid);
+    let acquired = loop {
+        if try_lock_slot(database_oid)? {
+            break true;
+        }
+        if std::time::Instant::now() >= deadline {
+            break false;
+        }
+        pgrx::log!("koldstore flush: slot lock busy; retrying");
+        std::thread::sleep(std::time::Duration::from_millis(SLEEP_MS));
+        pgrx::check_for_interrupts();
+    };
+    drop(_clear);
+    if !acquired {
+        return Err("flush finalize could not acquire slot lock before deadline".to_string());
+    }
     crate::failpoints::hit_typed(crate::failpoints::FlushFailpoint::AfterSlotLock)?;
     body()
 }

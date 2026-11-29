@@ -35,6 +35,7 @@ pub use identity::{
 pub use policy::LIBRARY_NAME;
 pub use supervisor::{
     DatabaseWorkSnapshot, SupervisorPid, SupervisorRegistry, EVENT_FLUSH_QUEUE_DIRTY,
-    EVENT_RECOVERY_REQUIRED, EVENT_SCHEDULE_DIRTY, EVENT_WAL_DIRTY, SUPERVISOR_REGISTRY_CAPACITY,
+    EVENT_RECOVERY_REQUIRED, EVENT_SCHEDULE_DIRTY, EVENT_SLOT_LOCK_WANTED, EVENT_WAL_DIRTY,
+    SUPERVISOR_REGISTRY_CAPACITY,
 };
 pub use wake::TransactionDirty;

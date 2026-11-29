@@ -10,6 +10,9 @@ pub const EVENT_WAL_DIRTY: u32 = 1 << 0;
 pub const EVENT_FLUSH_QUEUE_DIRTY: u32 = 1 << 1;
 pub const EVENT_RECOVERY_REQUIRED: u32 = 1 << 2;
 pub const EVENT_SCHEDULE_DIRTY: u32 = 1 << 3;
+/// Flush finalize is polling for the slot lock. The WAL applier skips new
+/// acquires until this clears so the poll can win a gap.
+pub const EVENT_SLOT_LOCK_WANTED: u32 = 1 << 4;
 
 const WORKER_FREE: i32 = 0;
 const WORKER_STARTING: i32 = -1;
@@ -187,6 +190,25 @@ impl<const N: usize> SupervisorRegistry<N> {
             .event_flags
             .fetch_or(EVENT_RECOVERY_REQUIRED, Ordering::AcqRel);
         self.supervisor_pid()
+    }
+
+    /// Marks that flush finalize is waiting for the database slot lock.
+    ///
+    /// Does not bump a generation. The WAL applier reads the flag and skips
+    /// new slot acquires until finalize clears it.
+    pub fn set_slot_lock_wanted(&self, database_oid: u32, wanted: bool) {
+        let Some(entry) = self.find(database_oid) else {
+            return;
+        };
+        if wanted {
+            entry
+                .event_flags
+                .fetch_or(EVENT_SLOT_LOCK_WANTED, Ordering::AcqRel);
+        } else {
+            entry
+                .event_flags
+                .fetch_and(!EVENT_SLOT_LOCK_WANTED, Ordering::AcqRel);
+        }
     }
 
     pub fn publish_schedule(&self, database_oid: u32) -> Option<SupervisorPid> {

@@ -282,6 +282,14 @@ fn drain_wal_through_fixed_fence() -> Result<(), String> {
     let fence = capture_durable_wal_fence()?;
     let database_oid = unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32();
     loop {
+        if super::wake::slot_lock_wanted(database_oid) {
+            // Finalize is polling. Stay out of the slot lock so its try-lock
+            // can succeed; a parked holder keeps the lock and finalize times out.
+            if !wait_until(Instant::now() + APPLIER_LOCK_YIELD) {
+                return Err("WAL applier stopping while slot lock is held".to_string());
+            }
+            continue;
+        }
         let decoding_log_guard = DecodingLogGuard::suppress_routine_log_messages();
         let outcome = super::txn::run_recoverable("WAL applier", || {
             if !try_lock_slot(database_oid)? {

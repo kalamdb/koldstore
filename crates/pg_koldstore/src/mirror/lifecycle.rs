@@ -276,52 +276,12 @@ fn validate_slot(slot: &str) -> Result<(), String> {
 ///
 /// Transaction-scoped advisory lock. Flush must not hold this during Parquet
 /// encode/upload — only during claim-time watermark reads (optional) and the
-/// finalize fence. The WAL applier uses [`try_lock_slot`] and yields when
-/// finalize already holds the lock. Finalize itself waits on the queue via
-/// [`lock_slot_within`]; a try-lock poll never joins that queue, so the next
-/// apply tick cuts in front for the whole deadline.
+/// finalize fence. Finalize polls [`try_lock_slot`] and asks the WAL applier
+/// to skip new acquires while it waits. A holder that keeps the lock (a parked
+/// flush) makes that poll fail with the deadline error instead of aborting
+/// the statement.
 pub(crate) fn lock_slot(database_oid: u32) -> Result<(), String> {
     lock_database(APPLY_LOCK_NAMESPACE, database_oid)
-}
-
-/// Waits on the slot-lock queue until this transaction holds it or `timeout` elapses.
-///
-/// The caller must already be inside a transaction. The wait is `pg_advisory_xact_lock`
-/// under a transaction-local `lock_timeout`, so the applier's commit grants the
-/// lock to this backend. A manual subtransaction is not used: releasing one
-/// after SPI leaves a relcache pin the parent resource owner does not own.
-///
-/// A timeout is a PostgreSQL `lock_not_available` error and aborts this
-/// transaction. The previous `lock_timeout` is restored only after the lock is
-/// granted.
-///
-/// # Errors
-///
-/// Returns an error when the timeout GUC cannot be read or restored, or when
-/// the advisory-lock statement fails without aborting the transaction.
-pub(crate) fn lock_slot_within(database_oid: u32, timeout: Duration) -> Result<(), String> {
-    let previous_timeout = pgrx::Spi::get_one_with_args::<String>(
-        "SELECT pg_catalog.current_setting($1)",
-        &[DatumWithOid::from("lock_timeout")],
-    )
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "lock_timeout lookup returned no row".to_string())?;
-    let timeout_ms = timeout.as_millis();
-    set_local_guc("lock_timeout", &format!("{timeout_ms}ms"))?;
-    let locked = lock_database(APPLY_LOCK_NAMESPACE, database_oid);
-    // `lock_timeout` ERROR longjmps out before this restore. The aborted
-    // transaction discards the local GUC change.
-    let restored = set_local_guc("lock_timeout", &previous_timeout);
-    locked?;
-    restored
-}
-
-fn set_local_guc(name: &str, value: &str) -> Result<(), String> {
-    pgrx::Spi::run_with_args(
-        "SELECT pg_catalog.set_config($1, $2, true)",
-        &[DatumWithOid::from(name), DatumWithOid::from(value)],
-    )
-    .map_err(|error| error.to_string())
 }
 
 /// Non-blocking variant of [`lock_slot`].
@@ -336,7 +296,7 @@ pub(crate) fn try_lock_slot(database_oid: u32) -> Result<bool, String> {
     try_lock_database(APPLY_LOCK_NAMESPACE, database_oid)
 }
 
-/// How long flush finalize waits on the slot-lock queue before failing the job.
+/// How long flush finalize polls [`try_lock_slot`] before failing the job.
 pub(crate) const SLOT_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Poll interval while waiting for another backend to release the logical slot.
