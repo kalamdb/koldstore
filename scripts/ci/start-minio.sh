@@ -8,8 +8,11 @@ MINIO_ROOT_USER="${MINIO_ROOT_USER:-minioadmin}"
 MINIO_ROOT_PASSWORD="${MINIO_ROOT_PASSWORD:-minioadmin}"
 MINIO_BUCKET="${MINIO_BUCKET:-koldstore-test}"
 MINIO_CONTAINER="${MINIO_CONTAINER:-koldstore-minio-e2e}"
-MINIO_IMAGE="${MINIO_IMAGE:-minio/minio:latest}"
-MC_IMAGE="${MC_IMAGE:-minio/mc:latest}"
+# Docker Hub removed minio/minio and minio/mc (pull returns "repository does not
+# exist"). quay.io/minio/* is no longer anonymously pullable. pgsty republishes
+# the server and client images, including arm64, for CI and compose.
+MINIO_IMAGE="${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}"
+MC_IMAGE="${MC_IMAGE:-pgsty/mc:RELEASE.2026-11-12T00-00-00Z}"
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "error: docker is required to start MinIO for E2E" >&2

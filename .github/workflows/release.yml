@@ -329,8 +329,13 @@ jobs:
   build_linux_rocky:
     name: "Package · PG${{ matrix.pg }} · ${{ matrix.distro }} · ${{ matrix.arch }}"
     runs-on: ${{ matrix.runner }}
+    # rockylinux:9 does not bake PATH into the image config. After rustup
+    # prepends Cargo's bin via GITHUB_PATH, the runner rebuilds PATH from that
+    # config and drops Docker's default, so later steps cannot exec bash.
     container:
       image: rockylinux:9
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     needs: [read_version, rust_checks, pgrx_tests]
     if: >-
       ${{
@@ -384,7 +389,8 @@ jobs:
 
   build_macos:
     name: "Package · PG${{ matrix.pg }} · macos · arm64"
-    runs-on: macos-14
+    # GitHub retired the macos-14 image on 2026-11-02. macos-15 is still arm64.
+    runs-on: macos-15
     needs: [read_version, rust_checks, pgrx_tests]
     if: >-
       ${{
