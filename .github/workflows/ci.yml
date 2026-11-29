@@ -362,36 +362,55 @@ jobs:
           fi
           echo "base_branch=${BASE_BRANCH}" >> "$GITHUB_OUTPUT"
 
-          # Latest successful CI run on the base branch that is not this run.
-          RUN_JSON="$(
+          # Successful CI runs on the base branch, newest first, excluding this run.
+          # Artifact retention can expire on the newest success while an older
+          # run still has storage-bench JSON. Keep gh's stderr: a hidden
+          # download failure used to be reported as "first run after this feature".
+          CANDIDATES="$(
             gh run list \
               --workflow ci.yml \
               --branch "${BASE_BRANCH}" \
               --status success \
               --limit 20 \
               --json databaseId,headSha \
-              --jq "map(select(.databaseId != ${{ github.run_id }})) | .[0] // {}"
+              --jq "map(select(.databaseId != ${{ github.run_id }})) | .[] | [.databaseId, .headSha] | @tsv"
           )"
-          RUN_ID="$(python3 -c "import json,sys; d=json.loads(sys.argv[1] or '{}'); print(d.get('databaseId') or '')" "${RUN_JSON}")"
-          BASE_SHA="$(python3 -c "import json,sys; d=json.loads(sys.argv[1] or '{}'); print(d.get('headSha') or '')" "${RUN_JSON}")"
+          RUN_ID=""
+          BASE_SHA=""
+          if [[ -z "${CANDIDATES}" ]]; then
+            echo "No prior successful CI run on ${BASE_BRANCH}; continuing without baseline."
+          else
+            while IFS=$'\t' read -r candidate_id candidate_sha; do
+              [[ -z "${candidate_id}" ]] && continue
+              echo "Trying storage-bench artifacts from run ${candidate_id} (${candidate_sha})"
+              downloaded=0
+              for side in pg async; do
+                rm -rf "baseline-storage-bench/${side}"
+                mkdir -p "baseline-storage-bench/${side}"
+                if gh run download "${candidate_id}" \
+                    --name "storage-bench-${side}" \
+                    --dir "baseline-storage-bench/${side}"; then
+                  echo "downloaded storage-bench-${side} from run ${candidate_id}"
+                  downloaded=$((downloaded + 1))
+                else
+                  echo "storage-bench-${side} unavailable on run ${candidate_id} (gh exit $?)"
+                  rm -rf "baseline-storage-bench/${side}"
+                fi
+              done
+              if [[ "${downloaded}" -eq 2 ]]; then
+                RUN_ID="${candidate_id}"
+                BASE_SHA="${candidate_sha}"
+                break
+              fi
+              echo "run ${candidate_id} is missing a storage-bench artifact; trying an older success"
+              rm -rf baseline-storage-bench/pg baseline-storage-bench/async
+            done <<< "${CANDIDATES}"
+          fi
           echo "base_run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
           echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
-
           if [[ -z "${RUN_ID}" ]]; then
-            echo "No prior successful CI run on ${BASE_BRANCH}; continuing without baseline."
-            exit 0
+            echo "No prior successful CI run on ${BASE_BRANCH} still has both storage-bench artifacts."
           fi
-
-          echo "Downloading storage-bench artifacts from run ${RUN_ID} (${BASE_SHA})"
-          for side in pg async; do
-            if gh run download "${RUN_ID}" \
-                --name "storage-bench-${side}" \
-                --dir "baseline-storage-bench/${side}" 2>/dev/null; then
-              echo "downloaded storage-bench-${side}"
-            else
-              echo "baseline artifact storage-bench-${side} missing (first run after this feature)"
-            fi
-          done
 
       - name: Locate JSON inputs
         id: paths
