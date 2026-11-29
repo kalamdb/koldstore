@@ -651,16 +651,15 @@ pub(super) fn finalize_flush(
 ///
 /// # Errors
 ///
-/// Returns an error when the wait exceeds the deadline or PostgreSQL cannot
-/// evaluate the lock. The deadline error is the job's `error_trace`.
+/// Returns an error when PostgreSQL cannot evaluate the lock. A `lock_timeout`
+/// while waiting aborts the transaction with `lock_not_available`; queue
+/// executors record that as the job error.
 fn with_slot_lock_retry<T>(body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     use crate::mirror::lifecycle::{lock_slot_within, SLOT_LOCK_WAIT};
 
     let database_oid = unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32();
     crate::failpoints::hit_typed(crate::failpoints::FlushFailpoint::BeforeSlotLock)?;
-    if !lock_slot_within(database_oid, SLOT_LOCK_WAIT)? {
-        return Err("flush finalize could not acquire slot lock before deadline".to_string());
-    }
+    lock_slot_within(database_oid, SLOT_LOCK_WAIT)?;
     crate::failpoints::hit_typed(crate::failpoints::FlushFailpoint::AfterSlotLock)?;
     body()
 }

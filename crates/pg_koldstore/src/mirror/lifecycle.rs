@@ -286,15 +286,20 @@ pub(crate) fn lock_slot(database_oid: u32) -> Result<(), String> {
 
 /// Waits on the slot-lock queue until this transaction holds it or `timeout` elapses.
 ///
-/// The caller must already be inside a transaction. On timeout the caller's
-/// transaction is still usable and this returns `Ok(false)`. A granted lock is
-/// held until that transaction commits.
+/// The caller must already be inside a transaction. The wait is `pg_advisory_xact_lock`
+/// under a transaction-local `lock_timeout`, so the applier's commit grants the
+/// lock to this backend. A manual subtransaction is not used: releasing one
+/// after SPI leaves a relcache pin the parent resource owner does not own.
+///
+/// A timeout is a PostgreSQL `lock_not_available` error and aborts this
+/// transaction. The previous `lock_timeout` is restored only after the lock is
+/// granted.
 ///
 /// # Errors
 ///
-/// Returns an error when PostgreSQL cannot start the wait or evaluate the lock
-/// for a reason other than `lock_timeout`.
-pub(crate) fn lock_slot_within(database_oid: u32, timeout: Duration) -> Result<bool, String> {
+/// Returns an error when the timeout GUC cannot be read or restored, or when
+/// the advisory-lock statement fails without aborting the transaction.
+pub(crate) fn lock_slot_within(database_oid: u32, timeout: Duration) -> Result<(), String> {
     let previous_timeout = pgrx::Spi::get_one_with_args::<String>(
         "SELECT pg_catalog.current_setting($1)",
         &[DatumWithOid::from("lock_timeout")],
@@ -302,41 +307,13 @@ pub(crate) fn lock_slot_within(database_oid: u32, timeout: Duration) -> Result<b
     .map_err(|error| error.to_string())?
     .ok_or_else(|| "lock_timeout lookup returned no row".to_string())?;
     let timeout_ms = timeout.as_millis();
-    let timeout_setting = format!("{timeout_ms}ms");
-
-    unsafe {
-        pgrx::pg_sys::BeginInternalSubTransaction(std::ptr::null());
-    }
-    let outcome = pgrx::PgTryBuilder::new(|| {
-        set_local_guc("lock_timeout", &timeout_setting)?;
-        lock_database(APPLY_LOCK_NAMESPACE, database_oid)?;
-        set_local_guc("lock_timeout", &previous_timeout)?;
-        Ok(true)
-    })
-    .catch_others(|error| {
-        if lock_not_available(&error) {
-            Ok(false)
-        } else {
-            Err(format!("slot lock wait: {}", caught_message(&error)))
-        }
-    })
-    .catch_rust_panic(|error| Err(format!("slot lock wait panic: {}", caught_message(&error))))
-    .execute();
-
-    let release = matches!(outcome, Ok(true));
-    unsafe {
-        if pgrx::pg_sys::GetCurrentTransactionNestLevel() > 1 {
-            if release && !pgrx::pg_sys::IsAbortedTransactionBlockState() {
-                pgrx::pg_sys::ReleaseCurrentSubTransaction();
-            } else {
-                pgrx::pg_sys::RollbackAndReleaseCurrentSubTransaction();
-            }
-        }
-    }
-    if unsafe { pgrx::pg_sys::IsAbortedTransactionBlockState() } {
-        return Err("slot lock wait aborted the transaction".to_string());
-    }
-    outcome
+    set_local_guc("lock_timeout", &format!("{timeout_ms}ms"))?;
+    let locked = lock_database(APPLY_LOCK_NAMESPACE, database_oid);
+    // `lock_timeout` ERROR longjmps out before this restore. The aborted
+    // transaction discards the local GUC change.
+    let restored = set_local_guc("lock_timeout", &previous_timeout);
+    locked?;
+    restored
 }
 
 fn set_local_guc(name: &str, value: &str) -> Result<(), String> {
@@ -345,29 +322,6 @@ fn set_local_guc(name: &str, value: &str) -> Result<(), String> {
         &[DatumWithOid::from(name), DatumWithOid::from(value)],
     )
     .map_err(|error| error.to_string())
-}
-
-fn lock_not_available(error: &pgrx::pg_sys::panic::CaughtError) -> bool {
-    use pgrx::pg_sys::errcodes::PgSqlErrorCode;
-    use pgrx::pg_sys::panic::CaughtError;
-
-    let report = match error {
-        CaughtError::PostgresError(report) | CaughtError::ErrorReport(report) => report,
-        CaughtError::RustPanic { ereport, .. } => ereport,
-    };
-    report.sql_error_code() == PgSqlErrorCode::ERRCODE_LOCK_NOT_AVAILABLE
-        || report.message().contains("lock timeout")
-}
-
-fn caught_message(error: &pgrx::pg_sys::panic::CaughtError) -> String {
-    use pgrx::pg_sys::panic::CaughtError;
-
-    match error {
-        CaughtError::PostgresError(report) | CaughtError::ErrorReport(report) => {
-            report.message().to_string()
-        }
-        CaughtError::RustPanic { ereport, .. } => ereport.message().to_string(),
-    }
 }
 
 /// Non-blocking variant of [`lock_slot`].
