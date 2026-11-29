@@ -123,6 +123,12 @@ unsafe extern "C-unwind" fn advisory_xact_lock_int8(
     unsafe { pgrx::pg_sys::pg_advisory_xact_lock_int8(call_info) }
 }
 
+unsafe extern "C-unwind" fn advisory_try_xact_lock_int8(
+    call_info: pgrx::pg_sys::FunctionCallInfo,
+) -> pgrx::pg_sys::Datum {
+    unsafe { pgrx::pg_sys::pg_try_advisory_xact_lock_int8(call_info) }
+}
+
 /// Serializes flush-job enqueue until the current transaction commits.
 ///
 /// `INSERT … ON CONFLICT` on `jobs_one_active_flush_per_scope_idx` does not
@@ -153,6 +159,30 @@ pub(crate) fn lock_table_job_enqueue(table_oid: pgrx::pg_sys::Oid) -> Result<(),
         );
     }
     Ok(())
+}
+
+/// Attempts the flush-enqueue lock without waiting.
+///
+/// Returns `true` when this transaction holds the lock (including when it
+/// already did). Returns `false` when another transaction holds it.
+///
+/// WAL apply calls this while it already owns the database slot lock. A
+/// blocking wait would pin that slot until a flush, which holds this enqueue
+/// lock and is itself waiting for the slot, gave up.
+///
+/// # Errors
+///
+/// Returns an error when PostgreSQL cannot evaluate the advisory lock.
+pub(crate) fn try_lock_table_job_enqueue(table_oid: pgrx::pg_sys::Oid) -> Result<bool, String> {
+    let key = table_job_enqueue_lock_key(table_oid.to_u32());
+    let datum = unsafe {
+        pgrx::pg_sys::DirectFunctionCall1Coll(
+            Some(advisory_try_xact_lock_int8),
+            pgrx::pg_sys::InvalidOid,
+            pgrx::pg_sys::Datum::from(key),
+        )
+    };
+    Ok(datum.value() != 0)
 }
 
 /// Takes a session-scoped lock for flush/migration work on one table.

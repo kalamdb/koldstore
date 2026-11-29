@@ -106,6 +106,9 @@ same time raise `duplicate key value violates unique constraint
 transaction-scoped advisory lock (a different key from the session table-job
 lock) and hold it until commit. The waiter then sees the committed row and
 attaches with `ON CONFLICT DO UPDATE` instead of inserting a second job.
+WAL apply already holds the database slot lock when it auto-enqueues. That
+path tries the enqueue lock and, when a flush owns it, marks the scheduler
+dirty instead of waiting. Waiting would pin the slot until the flush gave up.
 
 In queue mode, `flush_table` enqueues (or reuses) that job and returns its UUID
 immediately; a one-shot executor claims the **table** job lock and runs the

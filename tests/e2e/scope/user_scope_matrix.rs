@@ -310,11 +310,24 @@ async fn text_pk_pushdown_is_safe_with_nonconforming_strings() -> Result<()> {
         db.client
             .batch_execute(&format!(
                 "GRANT USAGE ON SCHEMA {schema} TO {app_role}; \
-                 GRANT SELECT ON {relation} TO {app_role}; \
-                 SET standard_conforming_strings = off; \
-                 SET ROLE {app_role};",
+                 GRANT SELECT ON {relation} TO {app_role};",
                 schema = db.schema,
             ))
+            .await?;
+        // PostgreSQL 19 rejects this mode ("non-standard string literals are
+        // not supported"), so escape-string literals cannot be enabled. The
+        // scope assertions below still run under standard strings.
+        let nonstandard_strings = match db
+            .client
+            .batch_execute("SET standard_conforming_strings = off")
+            .await
+        {
+            Ok(()) => true,
+            Err(error) if nonstandard_string_literals_removed(&error) => false,
+            Err(error) => return Err(error.into()),
+        };
+        db.client
+            .batch_execute(&format!("SET ROLE {app_role}"))
             .await?;
         db.client
             .batch_execute("SET koldstore.user_id = 'user-a'")
@@ -336,9 +349,13 @@ async fn text_pk_pushdown_is_safe_with_nonconforming_strings() -> Result<()> {
             .query(&format!("SELECT id FROM {relation} WHERE id = $1"), &[&key])
             .await?;
         anyhow::ensure!(user_b.len() == 1, "new user scope did not see the text PK");
-        db.client
-            .batch_execute("RESET ROLE; RESET standard_conforming_strings")
-            .await?;
+        if nonstandard_strings {
+            db.client
+                .batch_execute("RESET ROLE; RESET standard_conforming_strings")
+                .await?;
+        } else {
+            db.client.batch_execute("RESET ROLE").await?;
+        }
     }
 
     Ok(())
@@ -440,6 +457,15 @@ async fn nondeterministic_collation_pk_is_rejected_before_scope_moving_merge() -
     }
 
     Ok(())
+}
+
+/// PostgreSQL 19 removed `standard_conforming_strings = off`.
+fn nonstandard_string_literals_removed(error: &tokio_postgres::Error) -> bool {
+    const NEEDLE: &str = "non-standard string literals are not supported";
+    common::error_chain_contains(error, NEEDLE)
+        || error
+            .as_db_error()
+            .is_some_and(|err| err.message().contains(NEEDLE))
 }
 
 /// True when this cluster cannot create ICU collations (no ICU build, or DB encoding).

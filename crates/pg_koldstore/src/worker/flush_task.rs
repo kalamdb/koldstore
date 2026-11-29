@@ -71,6 +71,19 @@ pub(crate) fn schedule_policy_after_counter(
         return Ok(false);
     }
 
+    // Apply already holds the database slot lock in this transaction. A flush
+    // that owns the enqueue lock is often waiting for that slot. Blocking here
+    // would keep the slot until that flush hit its deadline. Leave the due
+    // table for the maintenance scheduler, which enqueues without the slot lock.
+    if !crate::sql::job_lock::try_lock_table_job_enqueue(table_oid)? {
+        crate::worker::wake::mark_schedule_pending();
+        pgrx::log!(
+            "koldstore auto-flush: table_oid={} enqueue lock busy; scheduler will retry",
+            table_oid.to_u32()
+        );
+        return Ok(false);
+    }
+
     // Eligibility has already been proven from the same transaction's state;
     // avoid `enqueue_flush_job_if_due`, which would repeat progress/stat work.
     let job_id = crate::sql::flush::jobs::enqueue_or_lookup_flush_job(table_oid, false)
