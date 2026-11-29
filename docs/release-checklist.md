@@ -42,3 +42,8 @@
   - PG19 `ubuntu24.04` (amd64/arm64) `.deb` + `.tar.gz`
   - PG19 `rocky9` (amd64/arm64) `.rpm` + `.tar.gz`
   - PG19 macOS arm64 `.tar.gz` and Windows amd64 `.zip`
+- A GitHub Release is created only by dispatching the Release workflow with
+  `github_release` enabled. That job uploads the packages and `SHA256SUMS`
+  onto a **draft** release (`draft: true`, `prerelease: false`) whose body
+  starts from `docs/release-notes/v<version>.md`. It does not publish the
+  release. Publish the draft from the GitHub UI when the tag should go live.
